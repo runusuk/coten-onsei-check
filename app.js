@@ -1,0 +1,433 @@
+// COTEN 音声チェック — 龍之介の最終チェック用アプリ
+// 構成: Firebase(ログイン・Firestore) + Googleドライブ(音源) + 端末内保存(IndexedDB) + Service Worker(オフライン)
+import { initializeApp } from "https://www.gstatic.com/firebasejs/11.0.2/firebase-app.js";
+import { getAuth, GoogleAuthProvider, signInWithPopup, onAuthStateChanged, signOut } from "https://www.gstatic.com/firebasejs/11.0.2/firebase-auth.js";
+import { initializeFirestore, persistentLocalCache, persistentMultipleTabManager, collection, doc, getDoc, addDoc, updateDoc, deleteDoc, getDocs, onSnapshot, query, orderBy, writeBatch } from "https://www.gstatic.com/firebasejs/11.0.2/firebase-firestore.js";
+import { firebaseConfig } from "./firebase-config.js";
+
+const fb = initializeApp(firebaseConfig);
+const auth = getAuth(fb);
+const db = initializeFirestore(fb, { localCache: persistentLocalCache({ tabManager: persistentMultipleTabManager() }) });
+const provider = new GoogleAuthProvider();
+provider.addScope("https://www.googleapis.com/auth/drive.readonly");
+provider.setCustomParameters({ hd: "coten.co.jp", prompt: "select_account" });
+
+/* ---------- 小道具 ---------- */
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const fmt = s => { s = Math.max(0, Math.floor(s || 0)); const h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60), x = s % 60; return (h ? h + ":" + String(m).padStart(2, "0") : m) + ":" + String(x).padStart(2, "0"); };
+const parseT = t => { const p = String(t).trim().replace(/[：]/g, ":").split(":").map(Number); if (!p.length || p.some(isNaN)) return null; return p.reduce((a, b) => a * 60 + b, 0); };
+const norm = s => String(s || "").replace(/[\s、。,.!?！？「」『』…・〜~ー-]/g, "").toLowerCase();
+const banner = t => { const b = $("#banner"); b.textContent = t || ""; b.classList.toggle("show", !!t); };
+const SPEAKERS = ["深井", "ヤンヤン", "樋口"];
+
+/* ---------- 端末内保存(音源) ---------- */
+const idb = new Promise((res, rej) => { const r = indexedDB.open("onsei-check", 1); r.onupgradeneeded = () => r.result.createObjectStore("audio"); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
+const idbGet = async k => { const d = await idb; return new Promise(r => { const q = d.transaction("audio").objectStore("audio").get(k); q.onsuccess = () => r(q.result); q.onerror = () => r(null); }); };
+const idbPut = async (k, v) => { const d = await idb; return new Promise((r, j) => { const t = d.transaction("audio", "readwrite"); t.objectStore("audio").put(v, k); t.oncomplete = r; t.onerror = () => j(t.error); }); };
+const idbDel = async k => { const d = await idb; return new Promise(r => { const t = d.transaction("audio", "readwrite"); t.objectStore("audio").delete(k); t.oncomplete = r; }); };
+
+/* ---------- ドライブ ---------- */
+const TOKEN_KEY = "onsei-drive-token";
+let driveToken = null;
+try { const t = JSON.parse(sessionStorage.getItem(TOKEN_KEY) || "null"); if (t && t.exp > Date.now()) driveToken = t.v; } catch (e) {}
+function setToken(v) { driveToken = v; try { sessionStorage.setItem(TOKEN_KEY, JSON.stringify({ v, exp: Date.now() + 50 * 60 * 1000 })); } catch (e) {} }
+async function connectDrive() { const r = await signInWithPopup(auth, provider); const c = GoogleAuthProvider.credentialFromResult(r); if (c && c.accessToken) setToken(c.accessToken); return driveToken; }
+const driveIdOf = u => { const m = String(u || "").match(/\/d\/([A-Za-z0-9_-]{20,})/) || String(u || "").match(/[?&]id=([A-Za-z0-9_-]{20,})/); return m ? m[1] : (/^[A-Za-z0-9_-]{25,}$/.test(String(u || "").trim()) ? String(u).trim() : null); };
+async function driveDownload(fileId, onProg) {
+  if (!driveToken) await connectDrive();
+  let r = await fetch(`https://www.googleapis.com/drive/v3/files/${fileId}?alt=media&supportsAllDrives=true`, { headers: { Authorization: "Bearer " + driveToken } });
+  if (r.status === 401) { await connectDrive(); r = await fetch(`https://www.googleapis.com/drive/v3/files/${fileId}?alt=media&supportsAllDrives=true`, { headers: { Authorization: "Bearer " + driveToken } }); }
+  if (!r.ok) throw new Error(r.status === 404 ? "ドライブにファイルが見つからない(リンクと閲覧権限を確かめて)" : "ドライブから読めなかった(" + r.status + ")");
+  const total = +r.headers.get("content-length") || 0, reader = r.body.getReader(), parts = []; let got = 0;
+  for (;;) { const { done, value } = await reader.read(); if (done) break; parts.push(value); got += value.length; onProg && onProg(got, total); }
+  return new Blob(parts, { type: r.headers.get("content-type") || "audio/mpeg" });
+}
+
+/* ---------- 文字起こしの読み込み(Whisper JSON / SRT / VTT) ---------- */
+function parseTranscript(text, name) {
+  text = String(text).replace(/^﻿/, "");
+  if (/\.json$/i.test(name) || /^\s*[{[]/.test(text)) {
+    const j = JSON.parse(text);
+    if (Array.isArray(j.transcription)) return j.transcription.map(s => ({ s: (s.offsets?.from ?? 0) / 1000, e: (s.offsets?.to ?? 0) / 1000, t: String(s.text || "").trim(), w: Array.isArray(s.tokens) ? s.tokens.filter(k => k.text && !/^\[_/.test(k.text)).map(k => [(k.offsets?.from ?? 0) / 1000, (k.offsets?.to ?? 0) / 1000, k.text]) : undefined })).filter(s => s.t);
+    const segs = j.segments || j.segs || (Array.isArray(j) ? j : null);
+    if (segs) return segs.map(s => ({ s: +s.start || +s.s || 0, e: +s.end || +s.e || 0, t: String(s.text || s.t || "").trim(), w: Array.isArray(s.words) ? s.words.map(w => [+w.start, +w.end, w.word || w.text]) : undefined })).filter(s => s.t);
+    throw new Error("JSONの形式を読めなかった");
+  }
+  const out = []; const blocks = text.replace(/\r/g, "").split(/\n\n+/);
+  for (const b of blocks) {
+    const m = b.match(/(\d{1,2}:)?(\d{1,2}):(\d{2})[.,](\d{3})\s*-->\s*(\d{1,2}:)?(\d{1,2}):(\d{2})[.,](\d{3})/);
+    if (!m) continue;
+    const ts = (h, mi, se, ms) => (+(h || "0:").replace(":", "")) * 3600 + (+mi) * 60 + (+se) + (+ms) / 1000;
+    const t = b.split("\n").filter(l => !/-->/.test(l) && !/^\d+$/.test(l.trim()) && !/^WEBVTT/.test(l)).join(" ").trim();
+    if (t) out.push({ s: ts(m[1], m[2], m[3], m[4]), e: ts(m[5], m[6], m[7], m[8]), t });
+  }
+  if (!out.length) throw new Error("文字起こしの形式を読めなかった(Whisperのjson・srt・vttに対応)");
+  return out;
+}
+async function saveTranscript(epId, segs, field) {
+  const CH = 150, n = Math.ceil(segs.length / CH), col = field === "rev" ? "revTranscript" : "transcript";
+  const old = await getDocs(collection(db, "episodes", epId, col));
+  const b = writeBatch(db);
+  old.forEach(d => b.delete(d.ref));
+  for (let i = 0; i < n; i++) b.set(doc(db, "episodes", epId, col, String(i).padStart(4, "0")), { segs: segs.slice(i * CH, (i + 1) * CH) });
+  b.update(doc(db, "episodes", epId), { [field === "rev" ? "revChunks" : "chunks"]: n, [field === "rev" ? "revAt" : "txAt"]: Date.now(), duration: Math.max(segs.at(-1)?.e || 0, 0) });
+  await b.commit();
+}
+async function loadTranscript(epId, field) {
+  const s = await getDocs(query(collection(db, "episodes", epId, field === "rev" ? "revTranscript" : "transcript"), orderBy("__name__")));
+  return s.docs.flatMap(d => d.data().segs || []);
+}
+
+/* ---------- 状態 ---------- */
+let me = null, episodes = [], view = { name: "home" }, ep = null, segs = [], items = [], unsubItems = null, unsubEps = null, tab = "tx", curSeg = -1;
+let fltKind = new Set(), fltDec = new Set();
+const audio = $("#audio");
+
+/* ---------- 起動とログイン ---------- */
+function setNet() { const n = $("#net"); n.textContent = navigator.onLine ? "" : "オフライン"; n.classList.toggle("off", !navigator.onLine); }
+addEventListener("online", setNet); addEventListener("offline", setNet); setNet();
+if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
+
+onAuthStateChanged(auth, u => {
+  if (u && !/@coten\.co\.jp$/i.test(u.email || "")) { signOut(auth); banner("COTENのアカウント(@coten.co.jp)でログインして。"); return; }
+  me = u;
+  $("#who").innerHTML = u ? `${esc(u.displayName || u.email)} <button class="sm ghost" id="out">ログアウト</button>` : "";
+  if (u) { $("#out").onclick = () => { sessionStorage.removeItem(TOKEN_KEY); signOut(auth); }; startData(); route(); }
+  else { if (unsubEps) unsubEps(); renderLogin(); }
+});
+function renderLogin() {
+  $("#player").hidden = true;
+  $("#app").innerHTML = `<h1>COTEN 音声チェック</h1><p class="sub">音源を聞きながら、文字起こしの上で直す箇所を選んで指示を作るアプリ。COTENのGoogleアカウントでログインする。</p><button class="pri" id="login">Googleでログイン</button>`;
+  $("#login").onclick = async () => { try { await connectDrive(); } catch (e) { banner("ログインできなかった(" + (e.code || e.message) + ")"); } };
+}
+function startData() {
+  if (unsubEps) return;
+  unsubEps = onSnapshot(query(collection(db, "episodes"), orderBy("createdAt", "desc")), s => { episodes = s.docs.map(d => ({ id: d.id, ...d.data() })); if (view.name === "home") renderHome(); }, e => banner("データを読めなかった(" + e.code + ")"));
+}
+addEventListener("hashchange", route);
+function route() {
+  if (!me) return;
+  const h = location.hash.replace(/^#/, "");
+  if (h.startsWith("ep-")) openEpisode(h.slice(3)); else if (h === "new") renderNew(); else { view = { name: "home" }; closeEpisode(); renderHome(); }
+}
+
+/* ---------- ホーム ---------- */
+function renderHome() {
+  $("#player").hidden = true;
+  const by = {}; episodes.forEach(e => (by[e.series || "(シリーズなし)"] ??= []).push(e));
+  $("#app").innerHTML = `<div class="row" style="justify-content:space-between"><h1>エピソード</h1><a class="btn pri" href="#new">＋ 追加</a></div>` +
+    (episodes.length ? Object.entries(by).map(([s, eps]) => `<section class="series"><h2>${esc(s)}</h2>${eps.sort((a, b) => String(a.no).localeCompare(String(b.no), "ja", { numeric: true })).map(e => `<div class="ep" data-id="${esc(e.id)}"><span class="no">${esc(e.no || "")}</span><span>${esc(e.title || "")}<br><span class="meta">${e.duration ? fmt(e.duration) : "長さ不明"}${e.backlogKey ? " ・ " + esc(e.backlogKey) : ""}</span></span><span class="flags">${e.chunks ? '<span class="tag ok">文字起こしあり</span>' : '<span class="tag warn">文字起こしなし</span>'}${e.done ? '<span class="tag">確認済み</span>' : ""}</span></div>`).join("")}</section>`).join("") : `<p class="empty">まだエピソードがない。「＋ 追加」から作って。</p>`);
+  document.querySelectorAll(".ep").forEach(el => el.onclick = () => location.hash = "ep-" + el.dataset.id);
+}
+function renderNew() {
+  $("#player").hidden = true; view = { name: "new" };
+  const last = episodes[0] || {};
+  $("#app").innerHTML = `<h1>エピソードを追加</h1><form id="nf"><div class="grid2"><div>
+    <label>シリーズ<input id="fSeries" value="${esc(last.series || "")}" required></label>
+    <label>回 <span class="hint">例: #3</span><input id="fNo" required></label>
+    <label>タイトル <span class="hint">任意</span><input id="fTitle"></label></div><div>
+    <label>音源のドライブのリンク<input id="fDrive" placeholder="https://drive.google.com/file/d/…" required></label>
+    <label>Backlogの課題キー <span class="hint">任意。例: CR_EDITING_UPLOADING-910</span><input id="fBl"></label></div></div>
+    <div class="row" style="margin-top:16px"><button class="pri">作る</button><a class="btn ghost" href="#">戻る</a></div></form>`;
+  $("#nf").onsubmit = async ev => {
+    ev.preventDefault();
+    const fileId = driveIdOf($("#fDrive").value);
+    if (!fileId) { banner("ドライブのリンクからファイルを特定できない。共有リンクをそのまま貼って。"); return; }
+    let no = $("#fNo").value.trim(); if (no && !/^#/.test(no)) no = "#" + no;
+    const r = await addDoc(collection(db, "episodes"), { series: $("#fSeries").value.trim(), no, title: $("#fTitle").value.trim(), driveFileId: fileId, driveUrl: $("#fDrive").value.trim(), backlogKey: $("#fBl").value.trim(), createdAt: Date.now(), createdBy: me.email, chunks: 0 });
+    location.hash = "ep-" + r.id;
+  };
+}
+
+/* ---------- エピソード画面 ---------- */
+function closeEpisode() { if (unsubItems) { unsubItems(); unsubItems = null; } $("#selPanel").hidden = true; }
+async function openEpisode(id) {
+  if (ep && ep.id === id && view.name === "ep") return;
+  closeEpisode(); view = { name: "ep" }; tab = "tx";
+  ep = episodes.find(e => e.id === id);
+  if (!ep) { const d = await getDoc(doc(db, "episodes", id)).catch(() => null); ep = d && d.exists() ? { id, ...d.data() } : { id }; }
+  $("#app").innerHTML = `<p class="empty">開いている…</p>`;
+  segs = ep.chunks ? await loadTranscript(id).catch(() => []) : [];
+  unsubItems = onSnapshot(collection(db, "episodes", id, "items"), s => { items = s.docs.map(d => ({ id: d.id, ...d.data() })).sort((a, b) => (a.start || 0) - (b.start || 0)); renderEp(true); });
+  $("#player").hidden = false;
+  loadAudio();
+  renderEp();
+}
+function epHeader() {
+  const e = episodes.find(x => x.id === ep.id) || ep; ep = e; revSegs = revSegs && revFor === ep.id ? revSegs : null; revFor = ep.id;
+  return `<div class="meta">${esc(e.series || "")}</div><h1>${esc(e.no || "")} ${esc(e.title || "")}</h1>
+  <div class="row"><span class="meta" id="aStat">音源: 準備中</span><button class="sm" id="offBtn">オフライン用に保存</button>${e.backlogKey ? `<a class="btn sm ghost" target="_blank" rel="noopener" href="https://coten.backlog.com/view/${esc(e.backlogKey)}">Backlog</a>` : ""}<a class="btn sm ghost" href="#">一覧へ</a></div>
+  <div class="tabs">${[["tx", "文字起こし"], ["fb", "橋本・AIの指摘"], ["mine", "自分の指示"], ["bulk", "まとめて削除"], ["rev", "修正版チェック"], ["out", "書き出し"]].map(([k, l]) => `<button data-tab="${k}" class="${tab === k ? "on" : ""}">${l}${k === "fb" ? ` (${items.filter(i => i.kind !== "mine" && !i.decision).length})` : k === "mine" ? ` (${items.filter(i => i.kind === "mine").length})` : ""}</button>`).join("")}</div>`;
+}
+let lastScroll = 0;
+function renderEp(fromSnap) {
+  if (view.name !== "ep") return;
+  if (fromSnap && tab === "tx" && document.getSelection()?.toString()) return; // 選択中は描き直さない
+  if (fromSnap && (document.activeElement?.tagName === "INPUT" || document.activeElement?.tagName === "TEXTAREA")) { renderTabsOnly(); return; }
+  const y = scrollY;
+  $("#app").innerHTML = epHeader() + `<div id="tabBody"></div>`;
+  bindHeader();
+  ({ tx: renderTx, fb: renderFb, mine: renderMine, bulk: renderBulk, rev: renderRev, out: renderOut })[tab]();
+  if (fromSnap) scrollTo(0, y);
+  updateAudioStat();
+}
+function renderTabsOnly() { const t = document.querySelector(".tabs"); if (!t) return; const tmp = document.createElement("div"); tmp.innerHTML = epHeader(); t.replaceWith(tmp.querySelector(".tabs")); bindHeader(); }
+function bindHeader() {
+  document.querySelectorAll("[data-tab]").forEach(b => b.onclick = () => { tab = b.dataset.tab; $("#selPanel").hidden = true; renderEp(); scrollTo(0, 0); });
+  const ob = $("#offBtn"); if (ob) ob.onclick = saveOffline;
+}
+
+/* ---------- 音源 ---------- */
+let audioUrl = null, audioFor = null, offlineHas = false;
+async function loadAudio() {
+  const e = ep; if (!e.driveFileId) { setAStat("音源のリンクがない"); return; }
+  if (audioFor === e.driveFileId && audio.src) return;
+  const saved = await idbGet(e.driveFileId);
+  offlineHas = !!saved;
+  if (saved) { useBlob(saved, e); setAStat("音源: この端末に保存済み(オフラインでも再生できる)"); return; }
+  if (!navigator.onLine) { setAStat("オフラインで、この端末に音源が保存されていない"); return; }
+  setAStat("音源: ドライブから読み込み中…");
+  try { const b = await driveDownload(e.driveFileId, (g, t) => setAStat(`音源: 読み込み中 ${t ? Math.round(g / t * 100) + "%" : Math.round(g / 1e6) + "MB"}`)); useBlob(b, e); setAStat("音源: 再生できる(オフライン用には未保存)"); window.__lastBlob = b; }
+  catch (x) { setAStat("音源: " + (x.message || "読み込めなかった")); }
+}
+function useBlob(b, e) {
+  if (audioUrl) URL.revokeObjectURL(audioUrl);
+  audioUrl = URL.createObjectURL(b); audioFor = e.driveFileId; audio.src = audioUrl; audio.playbackRate = +$("#pRate").value; audio.preservesPitch = true;
+  if ("mediaSession" in navigator) navigator.mediaSession.metadata = new MediaMetadata({ title: `${e.no || ""} ${e.title || ""}`.trim() || "音声チェック", artist: e.series || "COTEN RADIO", album: "音声チェック" });
+}
+function setAStat(t) { audioStat = t; const s = $("#aStat"); if (s) s.textContent = t; }
+let audioStat = "";
+function updateAudioStat() { setAStat(audioStat || "音源: 準備中"); const ob = $("#offBtn"); if (ob) { ob.textContent = offlineHas ? "端末から削除" : "オフライン用に保存"; } }
+async function saveOffline() {
+  const e = ep;
+  if (offlineHas) { await idbDel(e.driveFileId); offlineHas = false; updateAudioStat(); setAStat("音源: 端末から削除した"); return; }
+  try {
+    let b = window.__lastBlob;
+    if (!b) b = await driveDownload(e.driveFileId, (g, t) => setAStat(`保存中 ${t ? Math.round(g / t * 100) + "%" : ""}`));
+    await idbPut(e.driveFileId, b);
+    if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
+    offlineHas = true; updateAudioStat(); setAStat("音源: この端末に保存した(オフラインでも再生できる)");
+  } catch (x) { banner("保存できなかった: " + (x.message || x)); }
+}
+
+/* 再生バー */
+const pPlay = $("#pPlay");
+pPlay.onclick = () => audio.paused ? audio.play().catch(() => banner("再生できなかった。もう一度押して。")) : audio.pause();
+$("#pBack").onclick = () => audio.currentTime = Math.max(0, audio.currentTime - 5);
+$("#pFwd").onclick = () => audio.currentTime = Math.min(audio.duration || 0, audio.currentTime + 5);
+$("#pSeek").oninput = e => { if (audio.duration) audio.currentTime = audio.duration * e.target.value / 1000; };
+$("#pRate").oninput = e => { audio.playbackRate = +e.target.value; $("#pRateV").textContent = (+e.target.value).toFixed(2) + "x"; try { localStorage.setItem("onsei-rate", e.target.value); } catch (x) {} };
+try { const r = localStorage.getItem("onsei-rate"); if (r) { $("#pRate").value = r; $("#pRateV").textContent = (+r).toFixed(2) + "x"; } } catch (x) {}
+audio.onplay = () => { pPlay.textContent = "❚❚"; if ("mediaSession" in navigator) navigator.mediaSession.playbackState = "playing"; };
+audio.onpause = () => { pPlay.textContent = "▶"; if ("mediaSession" in navigator) navigator.mediaSession.playbackState = "paused"; };
+audio.ontimeupdate = () => {
+  const t = audio.currentTime, d = audio.duration || 0;
+  $("#pTime").textContent = fmt(t) + " / " + fmt(d);
+  if (d) $("#pSeek").value = Math.round(t / d * 1000);
+  if (tab === "tx" && segs.length) {
+    let i = curSeg; if (i < 0 || !segs[i] || t < segs[i].s || t >= (segs[i + 1]?.s ?? 1e9)) { i = segs.findIndex((s, k) => t >= s.s && t < (segs[k + 1]?.s ?? 1e9)); }
+    if (i !== curSeg) { document.querySelector(".seg.cur")?.classList.remove("cur"); curSeg = i; const el = document.querySelector(`.seg[data-i="${i}"]`); if (el) { el.classList.add("cur"); if ($("#follow")?.checked) el.scrollIntoView({ block: "center", behavior: "smooth" }); } }
+  }
+};
+if ("mediaSession" in navigator) {
+  const ms = navigator.mediaSession;
+  ms.setActionHandler("play", () => audio.play());
+  ms.setActionHandler("pause", () => audio.pause());
+  ms.setActionHandler("seekbackward", d => audio.currentTime = Math.max(0, audio.currentTime - (d.seekOffset || 5)));
+  ms.setActionHandler("seekforward", d => audio.currentTime += d.seekOffset || 5);
+  try { ms.setActionHandler("seekto", d => audio.currentTime = d.seekTime); } catch (x) {}
+}
+document.addEventListener("keydown", e => { if (view.name !== "ep" || /INPUT|TEXTAREA|SELECT/.test(e.target.tagName)) return; if (e.code === "Space") { e.preventDefault(); pPlay.click(); } else if (e.key === "ArrowLeft") $("#pBack").click(); else if (e.key === "ArrowRight") $("#pFwd").click(); });
+const seek = t => { audio.currentTime = Math.max(0, t); };
+
+/* 音のマーク(文字にならない音) */
+document.querySelectorAll("[data-mark]").forEach(b => b.onclick = async () => {
+  if (view.name !== "ep") return;
+  const t = audio.currentTime, kind = b.dataset.mark;
+  const note = kind === "メモ" ? prompt2("メモ") : "";
+  const label = { "鼻・吸気音": "鼻・吸気音を削除", "ノイズ": "ノイズを削除", "間を詰める": "間を詰める", "音量": "音量を調整", "メモ": "" }[kind];
+  await addItem({ kind: "mine", type: kind, start: Math.max(0, t - 1), end: t + 1, quote: "", speaker: "", instruction: (label + (note ? " " + note : "")).trim() });
+  b.classList.add("on"); setTimeout(() => b.classList.remove("on"), 400);
+});
+function prompt2(label) { try { return window.prompt(label) || ""; } catch (e) { return ""; } }
+async function addItem(d) { await addDoc(collection(db, "episodes", ep.id, "items"), { ...d, by: me.email, createdAt: Date.now() }); }
+
+/* ---------- タブ: 文字起こし ---------- */
+function marksFor(i) { const s = segs[i]; return items.filter(x => x.kind === "mine" && x.quote && x.start < s.e && x.end > s.s); }
+function renderTx() {
+  const b = $("#tabBody");
+  if (!segs.length) {
+    b.innerHTML = `<div class="card"><b>文字起こしがまだない。</b><p class="sub">Whisperで作ったファイル(json・srt・vtt)を読み込む。AIチェックの仕組みが動き出したら、ここには自動で入る。</p><input type="file" id="txFile" accept=".json,.srt,.vtt,.txt"></div>`;
+    $("#txFile").onchange = async e => { const f = e.target.files[0]; if (!f) return; try { const s = parseTranscript(await f.text(), f.name); await saveTranscript(ep.id, s); segs = s; renderEp(); } catch (x) { banner("読み込めなかった: " + x.message); } };
+    return;
+  }
+  b.innerHTML = `<div class="row" style="justify-content:space-between"><label class="hint" style="margin:0;display:flex;gap:6px;align-items:center"><input type="checkbox" id="follow" checked style="width:auto"> 再生位置に合わせてスクロール</label><span class="meta">文字を選ぶと、カット・差し替えの指示を作れる。時刻を押すとそこから再生。</span></div>
+  <div class="tx" id="tx">${segs.map((s, i) => { const ms = marksFor(i); let x = esc(s.t); ms.forEach(m => { const q = esc(m.quote); if (q && x.includes(q)) x = x.replace(q, `<mark>${q}</mark>`); }); return `<div class="seg${ms.length ? " has" : ""}" data-i="${i}"><span class="t" data-seek="${s.s}">${fmt(s.s)}</span><span class="x">${x}</span></div>`; }).join("")}</div>`;
+  b.querySelectorAll("[data-seek]").forEach(el => el.onclick = () => { seek(+el.dataset.seek); audio.play().catch(() => {}); });
+  curSeg = -1;
+}
+// 選択 → パネル
+let selInfo = null;
+function readSelection() {
+  const sel = document.getSelection(); if (!sel || sel.isCollapsed || tab !== "tx") return null;
+  const txt = sel.toString().replace(/\s+/g, " ").trim(); if (!txt) return null;
+  const segOf = n => (n.nodeType === 1 ? n : n.parentElement)?.closest?.(".seg");
+  const a = segOf(sel.anchorNode), f = segOf(sel.focusNode); if (!a || !f || !$("#tx")?.contains(a)) return null;
+  let i1 = +a.dataset.i, i2 = +f.dataset.i, o1 = sel.anchorOffset, o2 = sel.focusOffset;
+  if (i1 > i2 || (i1 === i2 && o1 > o2)) [i1, i2, o1, o2] = [i2, i1, o2, o1];
+  const at = (i, off) => { const s = segs[i]; const L = Math.max(1, s.t.length); if (s.w && s.w.length) { let c = 0; for (const w of s.w) { c += String(w[2]).length; if (c >= off) return w[0]; } } return s.s + (s.e - s.s) * Math.min(1, off / L); };
+  return { start: at(i1, o1), end: Math.max(at(i2, o2), at(i1, o1) + 0.5), quote: txt.slice(0, 200), i1, i2 };
+}
+function onSel() {
+  const s = readSelection(); const p = $("#selPanel");
+  if (!s) return; selInfo = s;
+  $("#selQ").innerHTML = `<b>${fmt(s.start)}〜${fmt(s.end)}</b> 「${esc(s.quote)}」`;
+  p.hidden = false;
+}
+document.addEventListener("mouseup", () => setTimeout(onSel, 10));
+document.addEventListener("touchend", () => setTimeout(onSel, 250));
+document.addEventListener("selectionchange", () => { clearTimeout(window.__selT); window.__selT = setTimeout(onSel, 600); });
+$("#selPanel").querySelectorAll("[data-act]").forEach(b => b.onclick = async () => {
+  const act = b.dataset.act; const p = $("#selPanel");
+  if (act === "閉じる" || !selInfo) { p.hidden = true; document.getSelection()?.removeAllRanges(); return; }
+  const spk = $("#selSpk").value; try { localStorage.setItem("onsei-spk", spk); } catch (x) {}
+  const s = selInfo, range = `${fmt(s.start)}${s.end - s.start > 3 ? "-" + fmt(s.end) : ""}`, who = spk ? `${spk}「${s.quote}」` : `「${s.quote}」`;
+  let instruction = "";
+  if (act === "カット") {
+    const next = segs[s.i2 + 1]; instruction = `${range} ${who}をカット` + (s.end - s.start > 8 && next ? `\n「${next.t.slice(0, 20)}」から始めてください` : "");
+  } else if (act === "差し替え") {
+    const src = prompt2("差し替え元(例: 2話の2:13の「歴史」)。空なら後で書く"); instruction = `${range} ${who}を差し替え${src ? "\n差し替え元: " + src : ""}`;
+  } else { const n = prompt2("メモ"); instruction = `${range} ${who}${n ? " " + n : ""}`; }
+  await addItem({ kind: "mine", type: act, start: s.start, end: s.end, quote: s.quote, speaker: spk, instruction });
+  p.hidden = true; document.getSelection()?.removeAllRanges(); selInfo = null;
+});
+try { const s = localStorage.getItem("onsei-spk"); if (s !== null) $("#selSpk").value = s; } catch (x) {}
+
+/* ---------- タブ: 橋本・AIの指摘 ---------- */
+const JUDGE = /(確認|どこまで|判断|悩み|わからない|分からない|出して(いい|良い)|プライバシー|センシティブ|表現|差別|病|実名)/;
+function catOf(t) { t = String(t); if (/(呼吸|吸気|息|鼻|すす|リップ|口の音|舌)/.test(t)) return "呼吸・口の音"; if (/(「はい」|「うん」|「えー」|「あの」|フィラー|言い淀|言い直)/.test(t)) return "言い淀み・フィラー"; if (/(間|テンポ|詰め)/.test(t)) return "間・テンポ"; if (/(音量|ノイズ|環境音|BGM|効果音)/.test(t)) return "音"; if (/(正しく|出典|史料|年|人数|事実|ではなく)/.test(t)) return "事実"; return "その他"; }
+function parseBacklog(text, kind) {
+  const lines = String(text).replace(/\r/g, "").split("\n"); const out = []; let cur = null;
+  for (const l of lines) {
+    const m = l.match(/^\s*[・\-*]?\s*(\d{1,2}[:：]\d{2}(?:[:：]\d{2})?)\s*(?:[〜~～\-–]\s*(\d{1,2}[:：]\d{2}(?:[:：]\d{2})?))?\s*(.*)$/);
+    if (m) { if (cur) out.push(cur); const s = parseT(m[1]), e = m[2] ? parseT(m[2]) : s + 3; cur = { kind, type: catOf(m[3]), start: s, end: e, body: l.trim(), quote: (m[3].match(/「([^」]{1,60})」/) || [])[1] || "" }; }
+    else if (cur && l.trim()) cur.body += "\n" + l.trim();
+  }
+  if (cur) out.push(cur);
+  out.forEach(o => { o.type = catOf(o.body); o.judge = JUDGE.test(o.body); });
+  return out;
+}
+function renderFb() {
+  const b = $("#tabBody");
+  const fb = items.filter(i => i.kind !== "mine");
+  const cats = [...new Set(fb.map(i => i.type))];
+  let list = fb.filter(i => (!fltKind.size || fltKind.has(i.type)) && (!fltDec.size || fltDec.has(i.decision || "未判断")));
+  list.sort((a, c) => (c.judge ? 1 : 0) - (a.judge ? 1 : 0) || (a.start || 0) - (c.start || 0));
+  b.innerHTML = `<details class="card"${fb.length ? "" : " open"}><summary><b>指摘を取り込む</b> <span class="meta">Backlogの橋本さんのコメントを貼り付ける</span></summary>
+    <div class="row" style="margin-top:8px"><select id="imKind" style="width:auto"><option value="hashimoto">橋本さん</option><option value="ai">AIチェック</option><option value="other">その他</option></select></div>
+    <textarea id="imText" placeholder="12:34 深井さん「〜」 鼻をすする音をカット&#10;13:05〜13:20 …"></textarea><div class="row"><button class="pri sm" id="imGo">取り込む</button><span class="meta" id="imMsg"></span></div></details>
+    <div class="filters">${cats.map(c => `<button class="chip${fltKind.has(c) ? " on" : ""}" data-fk="${esc(c)}">${esc(c)} ${fb.filter(i => i.type === c).length}</button>`).join("")}</div>
+    <div class="filters">${["未判断", "採用", "不採用", "保留"].map(d => `<button class="chip${fltDec.has(d) ? " on" : ""}" data-fd="${d}">${d} ${fb.filter(i => (i.decision || "未判断") === d).length}</button>`).join("")}</div>
+    ${fltKind.size === 1 ? `<div class="row"><button class="sm" id="bulkAdopt">表示中の未判断を全部「採用」</button><input id="bulkNote" placeholder="まとめての一言(例: 呼吸系は指摘どおり全部カットで)" style="flex:1 1 240px"></div>` : ""}
+    <div id="fbList">${list.length ? list.map(itemCard).join("") : '<p class="empty">指摘はまだない。</p>'}</div>`;
+  $("#imGo").onclick = async () => { const arr = parseBacklog($("#imText").value, $("#imKind").value); if (!arr.length) { $("#imMsg").textContent = "時刻(例 12:34)で始まる行が見つからなかった"; return; } const bt = writeBatch(db); arr.forEach(a => bt.set(doc(collection(db, "episodes", ep.id, "items")), { ...a, decision: null, reply: "", by: me.email, createdAt: Date.now() })); await bt.commit(); $("#imMsg").textContent = arr.length + "件取り込んだ"; };
+  b.querySelectorAll("[data-fk]").forEach(x => x.onclick = () => { const k = x.dataset.fk; fltKind.has(k) ? fltKind.delete(k) : fltKind.add(k); renderEp(); });
+  b.querySelectorAll("[data-fd]").forEach(x => x.onclick = () => { const k = x.dataset.fd; fltDec.has(k) ? fltDec.delete(k) : fltDec.add(k); renderEp(); });
+  const ba = $("#bulkAdopt"); if (ba) ba.onclick = async () => { const note = $("#bulkNote").value.trim(); const bt = writeBatch(db); list.filter(i => !i.decision).forEach(i => bt.update(doc(db, "episodes", ep.id, "items", i.id), { decision: "採用", reply: note, decidedAt: Date.now() })); await bt.commit(); };
+  bindItems(b);
+}
+function itemCard(i) {
+  const who = { hashimoto: "橋本", ai: "AI", other: "他", mine: "自分" }[i.kind] || "";
+  return `<div class="item${i.judge && !i.decision ? " judge" : ""}${i.decision ? " d-" + i.decision : ""}" data-id="${esc(i.id)}">
+   <div class="head"><span class="time" data-seek="${i.start || 0}">${fmt(i.start)}</span><span class="tag">${who}</span><span class="tag">${esc(i.type || "")}</span>${i.judge ? '<span class="tag warn">判断が要る</span>' : ""}${i.decision ? `<span class="tag ${i.decision === "採用" ? "ok" : i.decision === "保留" ? "org" : ""}">${i.decision}</span>` : ""}</div>
+   <div class="body">${esc(i.body || i.instruction || "")}</div>
+   ${i.kind === "mine" ? `<div class="dec"><button class="sm ghost" data-del="${esc(i.id)}">削除</button></div>` :
+    `<div class="dec">${["採用", "不採用", "保留"].map(d => `<button class="sm${i.decision === d ? " on" : ""}" data-dec="${d}">${d}</button>`).join("")}<input data-reply value="${esc(i.reply || "")}" placeholder="一言(任意)"></div>`}</div>`;
+}
+function bindItems(root) {
+  root.querySelectorAll("[data-seek]").forEach(el => el.onclick = () => { seek(+el.dataset.seek - 2); audio.play().catch(() => {}); });
+  root.querySelectorAll(".item").forEach(card => {
+    const id = card.dataset.id;
+    card.querySelectorAll("[data-dec]").forEach(btn => btn.onclick = () => { const it = items.find(x => x.id === id); const d = btn.dataset.dec; updateDoc(doc(db, "episodes", ep.id, "items", id), { decision: it.decision === d ? null : d, decidedAt: Date.now() }); });
+    const r = card.querySelector("[data-reply]"); if (r) r.onchange = () => updateDoc(doc(db, "episodes", ep.id, "items", id), { reply: r.value });
+    const del = card.querySelector("[data-del]"); if (del) del.onclick = () => deleteDoc(doc(db, "episodes", ep.id, "items", id));
+  });
+}
+
+/* ---------- タブ: 自分の指示 ---------- */
+function renderMine() {
+  const b = $("#tabBody"); const list = items.filter(i => i.kind === "mine");
+  b.innerHTML = `<p class="meta">文字起こしで選んだ箇所と、再生バーのボタンで付けた印。文面はそのまま書き出しに入る。</p>` + (list.length ? list.map(i => `<div class="item" data-id="${esc(i.id)}"><div class="head"><span class="time" data-seek="${i.start || 0}">${fmt(i.start)}</span><span class="tag">${esc(i.type)}</span></div><textarea data-ins style="min-height:56px">${esc(i.instruction)}</textarea><div class="dec"><button class="sm ghost" data-del>削除</button></div></div>`).join("") : '<p class="empty">まだない。</p>');
+  b.querySelectorAll("[data-seek]").forEach(el => el.onclick = () => { seek(+el.dataset.seek - 2); audio.play().catch(() => {}); });
+  b.querySelectorAll(".item").forEach(c => { const id = c.dataset.id; c.querySelector("[data-ins]").onchange = e => updateDoc(doc(db, "episodes", ep.id, "items", id), { instruction: e.target.value }); c.querySelector("[data-del]").onclick = () => deleteDoc(doc(db, "episodes", ep.id, "items", id)); });
+}
+
+/* ---------- タブ: まとめて削除 ---------- */
+let bulkWord = "はい", bulkHits = [];
+function findHits(word) {
+  const out = []; if (!word) return out;
+  segs.forEach((s, i) => {
+    if (s.w && s.w.length) { s.w.forEach(w => { if (norm(w[2]) === norm(word) || String(w[2]).trim() === word) out.push({ i, s: w[0], e: w[1], ctx: s.t }); }); }
+    else { let k = s.t.indexOf(word); while (k >= 0) { const L = Math.max(1, s.t.length); out.push({ i, s: s.s + (s.e - s.s) * k / L, e: s.s + (s.e - s.s) * (k + word.length) / L, ctx: s.t }); k = s.t.indexOf(word, k + word.length); } }
+  });
+  return out;
+}
+function renderBulk() {
+  const b = $("#tabBody");
+  if (!segs.length) { b.innerHTML = '<p class="empty">文字起こしを読み込むと使える。</p>'; return; }
+  bulkHits = findHits(bulkWord);
+  b.innerHTML = `<div class="row"><input id="bw" value="${esc(bulkWord)}" style="width:12em"><button class="sm" id="bwGo">探す</button>${["はい", "うん", "えー", "あの", "なんか"].map(w => `<button class="chip" data-w="${w}">${w}</button>`).join("")}</div>
+   <p class="meta">${bulkHits.length}か所。発言者が分からないので、削除したいものだけ残してチェックする。</p>
+   <div class="row"><select id="bSpk" style="width:auto">${SPEAKERS.map(s => `<option>${s}</option>`).join("")}<option value="">(話者なし)</option></select><button class="pri sm" id="bAdd">チェックしたものを削除指示にする</button><button class="sm ghost" id="bAll">全部チェック/外す</button></div>
+   <div>${bulkHits.map((h, k) => `<label class="item" style="display:flex;gap:10px;font-weight:400"><input type="checkbox" data-k="${k}" style="width:auto"><span class="time" data-seek="${h.s}">${fmt(h.s)}</span><span>${esc(h.ctx.slice(0, 80))}</span></label>`).join("")}</div>`;
+  $("#bwGo").onclick = () => { bulkWord = $("#bw").value.trim(); renderEp(); };
+  b.querySelectorAll("[data-w]").forEach(c => c.onclick = () => { bulkWord = c.dataset.w; renderEp(); });
+  b.querySelectorAll("[data-seek]").forEach(el => el.onclick = ev => { ev.preventDefault(); seek(+el.dataset.seek - 1.5); audio.play().catch(() => {}); });
+  $("#bAll").onclick = () => { const cbs = [...b.querySelectorAll("[data-k]")]; const on = !cbs.every(c => c.checked); cbs.forEach(c => c.checked = on); };
+  $("#bAdd").onclick = async () => {
+    const ks = [...b.querySelectorAll("[data-k]:checked")].map(c => +c.dataset.k); if (!ks.length) return;
+    const spk = $("#bSpk").value; const bt = writeBatch(db);
+    ks.forEach(k => { const h = bulkHits[k]; bt.set(doc(collection(db, "episodes", ep.id, "items")), { kind: "mine", type: "カット", start: h.s, end: h.e, quote: bulkWord, speaker: spk, instruction: `${fmt(h.s)} ${spk ? spk : ""}「${bulkWord}」を削除`, by: me.email, createdAt: Date.now(), bulk: true }); });
+    await bt.commit(); banner(ks.length + "件の削除指示を作った"); setTimeout(() => banner(""), 2500);
+  };
+}
+
+/* ---------- タブ: 修正版チェック ---------- */
+let revSegs = null, revFor = null;
+async function renderRev() {
+  const b = $("#tabBody");
+  if (revSegs === null && ep.revChunks) revSegs = await loadTranscript(ep.id, "rev").catch(() => []);
+  const targets = [...items.filter(i => i.kind === "mine" && i.quote && /カット|差し替え/.test(i.type)), ...items.filter(i => i.kind !== "mine" && i.decision === "採用" && i.quote)];
+  let res = "";
+  if (revSegs && revSegs.length) {
+    const full = revSegs.map(s => norm(s.t));
+    const left = targets.filter(t => { const q = norm(t.quote); return q.length >= 2 && full.some(x => x.includes(q)); });
+    res = `<h2>直っていない可能性があるもの(${left.length}/${targets.length})</h2>` + (left.length ? left.map(t => { const k = revSegs.findIndex(s => norm(s.t).includes(norm(t.quote))); return `<div class="item judge"><div class="head"><span class="tag">元 ${fmt(t.start)}</span><span class="tag warn">修正版 ${fmt(revSegs[k]?.s)}</span></div><div class="body">${esc(t.instruction || t.body)}</div></div>`; }).join("") : '<p class="empty">指示した箇所は、修正版の文字起こしから全部消えている。</p>');
+  }
+  b.innerHTML = `<div class="card"><b>FUBIの修正版を確かめる</b><p class="sub">修正版の文字起こし(json・srt・vtt)を読み込むと、カット・差し替えを指示した言葉がまだ残っていないかを照らし合わせる。言葉の一致で見るので、最後は耳で確かめて。</p><input type="file" id="revFile" accept=".json,.srt,.vtt,.txt"></div>${res}`;
+  $("#revFile").onchange = async e => { const f = e.target.files[0]; if (!f) return; try { const s = parseTranscript(await f.text(), f.name); await saveTranscript(ep.id, s, "rev"); revSegs = s; renderEp(); } catch (x) { banner("読み込めなかった: " + x.message); } };
+}
+
+/* ---------- タブ: 書き出し ---------- */
+function buildOut() {
+  const e = ep; const lines = [];
+  const fb = items.filter(i => i.kind !== "mine" && i.decision).sort((a, b) => a.start - b.start);
+  const mine = items.filter(i => i.kind === "mine").sort((a, b) => a.start - b.start);
+  if (fb.length) {
+    lines.push("■ 指摘への返事");
+    fb.forEach(i => lines.push(`${fmt(i.start)} ${({ hashimoto: "橋本さん", ai: "AI", other: "" })[i.kind] || ""}の指摘 → ${i.decision === "採用" ? "修正お願いします" : i.decision === "不採用" ? "そのままでOK" : "保留"}${i.reply ? "(" + i.reply + ")" : ""}`));
+    lines.push("");
+  }
+  if (mine.length) { lines.push("■ 深井からの追加の指示"); mine.forEach(i => lines.push(i.instruction)); }
+  const pending = items.filter(i => i.kind !== "mine" && !i.decision).length;
+  return { text: lines.join("\n"), pending };
+}
+function renderOut() {
+  const b = $("#tabBody"); const o = buildOut();
+  b.innerHTML = `<p class="meta">FUBIが読んでいる書式(時刻・話者「引用」・指示)でまとめた。コピーしてBacklogの課題にコメントとして貼る。${o.pending ? `<b style="color:var(--red)">未判断の指摘が${o.pending}件残っている。</b>` : ""}</p>
+  <div class="row"><button class="pri" id="cp">コピー</button>${ep.backlogKey ? `<a class="btn ghost" target="_blank" rel="noopener" href="https://coten.backlog.com/view/${esc(ep.backlogKey)}">Backlogの課題を開く</a>` : ""}<button class="ghost" id="doneBtn">${ep.done ? "確認済みを外す" : "確認済みにする"}</button><span class="meta" id="cpm"></span></div>
+  <pre class="out">${esc(o.text || "(まだ何もない)")}</pre>`;
+  $("#cp").onclick = () => navigator.clipboard.writeText(o.text).then(() => $("#cpm").textContent = "コピーした", () => $("#cpm").textContent = "コピーできなかった");
+  $("#doneBtn").onclick = () => updateDoc(doc(db, "episodes", ep.id), { done: !ep.done });
+}
