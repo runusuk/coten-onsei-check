@@ -127,15 +127,19 @@ function renderNew() {
     <label>シリーズ<input id="fSeries" value="${esc(last.series || "")}" required></label>
     <label>回 <span class="hint">例: #3</span><input id="fNo" required></label>
     <label>タイトル <span class="hint">任意</span><input id="fTitle"></label></div><div>
-    <label>音源のドライブのリンク<input id="fDrive" placeholder="https://drive.google.com/file/d/…" required></label>
+    <label>音源のドライブのリンク <span class="hint">どちらか一方でいい</span><input id="fDrive" placeholder="https://drive.google.com/file/d/…"></label>
+    <label>または この端末の音声ファイル <span class="hint">mp3・m4a・wav など。この端末にだけ保存される</span><input id="fFile" type="file" accept="audio/*,.mp3,.m4a,.wav,.aac"></label>
     <label>Backlogの課題キー <span class="hint">任意。例: CR_EDITING_UPLOADING-910</span><input id="fBl"></label></div></div>
     <div class="row" style="margin-top:16px"><button class="pri">作る</button><a class="btn ghost" href="#">戻る</a></div></form>`;
   $("#nf").onsubmit = async ev => {
     ev.preventDefault();
-    const fileId = driveIdOf($("#fDrive").value);
-    if (!fileId) { banner("ドライブのリンクからファイルを特定できない。共有リンクをそのまま貼って。"); return; }
+    const f = $("#fFile").files[0];
+    let fileId = driveIdOf($("#fDrive").value);
+    if (!fileId && !f) { banner("ドライブのリンクを貼るか、音声ファイルを選んで。"); return; }
+    if (!fileId && f) { fileId = "local-" + Date.now().toString(36) + Math.random().toString(36).slice(2, 7); }
+    if (f) { try { await idbPut(fileId, f); } catch (x) { banner("この端末に保存できなかった: " + x.message); return; } }
     let no = $("#fNo").value.trim(); if (no && !/^#/.test(no)) no = "#" + no;
-    const r = await addDoc(collection(db, "episodes"), { series: $("#fSeries").value.trim(), no, title: $("#fTitle").value.trim(), driveFileId: fileId, driveUrl: $("#fDrive").value.trim(), backlogKey: $("#fBl").value.trim(), createdAt: Date.now(), createdBy: me.email, chunks: 0 });
+    const r = await addDoc(collection(db, "episodes"), { series: $("#fSeries").value.trim(), no, title: $("#fTitle").value.trim(), driveFileId: fileId, driveUrl: $("#fDrive").value.trim(), localOnly: !driveIdOf($("#fDrive").value), backlogKey: $("#fBl").value.trim(), createdAt: Date.now(), createdBy: me.email, chunks: 0 });
     location.hash = "ep-" + r.id;
   };
 }
@@ -186,6 +190,7 @@ async function loadAudio() {
   const saved = await idbGet(e.driveFileId);
   offlineHas = !!saved;
   if (saved) { useBlob(saved, e); setAStat("音源: この端末に保存済み(オフラインでも再生できる)"); return; }
+  if (e.localOnly) { setAStat("音源はほかの端末で読み込まれたファイル。この端末で使うには、ドライブのリンクを登録して"); return; }
   if (!navigator.onLine) { setAStat("オフラインで、この端末に音源が保存されていない"); return; }
   setAStat("音源: ドライブから読み込み中…");
   try { const b = await driveDownload(e.driveFileId, (g, t) => setAStat(`音源: 読み込み中 ${t ? Math.round(g / t * 100) + "%" : Math.round(g / 1e6) + "MB"}`)); useBlob(b, e); setAStat("音源: 再生できる(オフライン用には未保存)"); window.__lastBlob = b; }
