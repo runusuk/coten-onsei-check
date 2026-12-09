@@ -436,3 +436,24 @@ function renderOut() {
   $("#cp").onclick = () => navigator.clipboard.writeText(o.text).then(() => $("#cpm").textContent = "コピーした", () => $("#cpm").textContent = "コピーできなかった");
   $("#doneBtn").onclick = () => updateDoc(doc(db, "episodes", ep.id), { done: !ep.done });
 }
+
+/* ---------- AIチェックからの取り込み(ウルナンムがログイン済みのこのページで呼ぶ) ----------
+   onseiImport({series, no, title, driveFileId, driveUrl, backlogKey, segs:[{s,e,t}], findings:[{start,end,quote,body,type}]})
+   同じBacklog課題(なければシリーズ+回)のエピソードがあれば更新、なければ作る。AIの指摘は毎回入れ替える。 */
+window.onseiImport = async (d) => {
+  if (!me) throw new Error("ログインしていない");
+  let e = episodes.find(x => (d.backlogKey && x.backlogKey === d.backlogKey) || (x.series === d.series && x.no === d.no));
+  let id = e && e.id;
+  const base = { series: d.series || "", no: d.no || "", title: d.title || "", driveFileId: d.driveFileId || "", driveUrl: d.driveUrl || "", backlogKey: d.backlogKey || "", localOnly: false };
+  if (!id) { const r = await addDoc(collection(db, "episodes"), { ...base, createdAt: Date.now(), createdBy: me.email, chunks: 0, source: "ai" }); id = r.id; }
+  else await updateDoc(doc(db, "episodes", id), base);
+  if (Array.isArray(d.segs) && d.segs.length) await saveTranscript(id, d.segs);
+  if (Array.isArray(d.findings)) {
+    const old = await getDocs(collection(db, "episodes", id, "items"));
+    const b = writeBatch(db);
+    old.forEach(x => { if (x.data().kind === "ai") b.delete(x.ref); });
+    d.findings.forEach(f => { const body = f.body || ""; b.set(doc(collection(db, "episodes", id, "items")), { kind: "ai", type: f.type || catOf(body), start: +f.start || 0, end: +f.end || (+f.start || 0) + 3, quote: f.quote || "", body, judge: JUDGE.test(body), decision: null, reply: "", by: "AIチェック", createdAt: Date.now() }); });
+    await b.commit();
+  }
+  return id;
+};
