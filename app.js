@@ -54,6 +54,10 @@ function parseTranscript(text, name) {
     if (segs) return segs.map(s => ({ s: +s.start || +s.s || 0, e: +s.end || +s.e || 0, t: String(s.text || s.t || "").trim(), w: Array.isArray(s.words) ? s.words.map(w => [+w.start, +w.end, w.word || w.text]) : undefined })).filter(s => s.t);
     throw new Error("JSONの形式を読めなかった");
   }
+  if (/\.tsv$/i.test(name) || /^start\s+end\s+text/i.test(text)) { // 「coten radio 文字起こし」のTSV(ミリ秒)
+    const segs = text.replace(/\r/g, "").split("\n").slice(1).map(l => l.match(/^\s*(\d+)\s+(\d+)\s+(.*)$/)).filter(Boolean).map(m => ({ s: +m[1] / 1000, e: +m[2] / 1000, t: m[3].trim() })).filter(x => x.t && x.t !== "。");
+    if (segs.length) return segs;
+  }
   const out = []; const blocks = text.replace(/\r/g, "").split(/\n\n+/);
   for (const b of blocks) {
     const m = b.match(/(\d{1,2}:)?(\d{1,2}):(\d{2})[.,](\d{3})\s*-->\s*(\d{1,2}:)?(\d{1,2}):(\d{2})[.,](\d{3})/);
@@ -263,7 +267,7 @@ function marksFor(i) { const s = segs[i]; return items.filter(x => x.kind === "m
 function renderTx() {
   const b = $("#tabBody");
   if (!segs.length) {
-    b.innerHTML = `<div class="card"><b>文字起こしがまだない。</b><p class="sub">Whisperで作ったファイル(json・srt・vtt)を読み込む。AIチェックの仕組みが動き出したら、ここには自動で入る。</p><input type="file" id="txFile" accept=".json,.srt,.vtt,.txt"></div>`;
+    b.innerHTML = `<div class="card"><b>文字起こしがまだない。</b><p class="sub">Whisperで作ったファイル(json・srt・vtt・tsv)を読み込む。AIチェックの仕組みが動き出したら、ここには自動で入る。</p><input type="file" id="txFile" accept=".json,.srt,.vtt,.tsv,.txt"></div>`;
     $("#txFile").onchange = async e => { const f = e.target.files[0]; if (!f) return; try { const s = parseTranscript(await f.text(), f.name); await saveTranscript(ep.id, s); segs = s; renderEp(); } catch (x) { banner("読み込めなかった: " + x.message); } };
     return;
   }
@@ -410,7 +414,7 @@ async function renderRev() {
     const left = targets.filter(t => { const q = norm(t.quote); return q.length >= 2 && full.some(x => x.includes(q)); });
     res = `<h2>直っていない可能性があるもの(${left.length}/${targets.length})</h2>` + (left.length ? left.map(t => { const k = revSegs.findIndex(s => norm(s.t).includes(norm(t.quote))); return `<div class="item judge"><div class="head"><span class="tag">元 ${fmt(t.start)}</span><span class="tag warn">修正版 ${fmt(revSegs[k]?.s)}</span></div><div class="body">${esc(t.instruction || t.body)}</div></div>`; }).join("") : '<p class="empty">指示した箇所は、修正版の文字起こしから全部消えている。</p>');
   }
-  b.innerHTML = `<div class="card"><b>FUBIの修正版を確かめる</b><p class="sub">修正版の文字起こし(json・srt・vtt)を読み込むと、カット・差し替えを指示した言葉がまだ残っていないかを照らし合わせる。言葉の一致で見るので、最後は耳で確かめて。</p><input type="file" id="revFile" accept=".json,.srt,.vtt,.txt"></div>${res}`;
+  b.innerHTML = `<div class="card"><b>FUBIの修正版を確かめる</b><p class="sub">修正版の文字起こし(json・srt・vtt)を読み込むと、カット・差し替えを指示した言葉がまだ残っていないかを照らし合わせる。言葉の一致で見るので、最後は耳で確かめて。</p><input type="file" id="revFile" accept=".json,.srt,.vtt,.tsv,.txt"></div>${res}`;
   $("#revFile").onchange = async e => { const f = e.target.files[0]; if (!f) return; try { const s = parseTranscript(await f.text(), f.name); await saveTranscript(ep.id, s, "rev"); revSegs = s; renderEp(); } catch (x) { banner("読み込めなかった: " + x.message); } };
 }
 
