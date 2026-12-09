@@ -75,3 +75,6 @@ pre.out{white-space:pre-wrap;background:var(--card);border:1px solid var(--line)
 .selrow{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
 .selrow select{width:auto;min-height:44px}
 @media(max-width:600px){main{padding:12px}.tx{font-size:16px}.marks button{flex:1 1 auto}}
+/* 再生中の行を目立たせ、これから読まれる行は薄くする */
+.seg.cur{font-weight:700}
+.seg.cur ~ .seg .x{color:var(--mute)}
