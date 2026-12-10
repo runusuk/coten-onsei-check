@@ -256,3 +256,12 @@ html[data-plain] .tx .tag{background:color-mix(in srgb,var(--c) 14%,transparent)
 .sw.white,.sw.white:active,.sw.white.on{background:#fff}
 .sw.white{box-shadow:inset 0 0 0 1.5px #c9ccd2}
 .sw.white.on{box-shadow:inset 0 0 0 1.5px #c9ccd2,0 0 0 3px var(--bg),0 0 0 6px var(--ink)}
+
+/* まとめて取り込むときの候補 */
+.cands{margin-top:12px;display:flex;flex-direction:column;gap:6px}
+.cand{display:flex;gap:12px;align-items:flex-start;margin:0;padding:10px 12px;border-radius:12px;background:var(--bg);font-weight:400;font-size:15px;cursor:pointer}
+.cand input{width:22px;height:22px;flex:none;margin-top:2px;padding:0}
+.cand .cm{display:flex;flex-direction:column;gap:4px;flex:1}
+.cand .flags{display:flex;gap:6px;flex-wrap:wrap}
+.cand .meta{font-size:11px;word-break:break-all}
+.cand.done{opacity:.55}
