@@ -83,8 +83,52 @@ async function saveTranscript(epId, segs, field) {
 }
 async function loadTranscript(epId, field) {
   const s = await getDocs(query(collection(db, "episodes", epId, field === "rev" ? "revTranscript" : "transcript"), orderBy("__name__")));
-  return s.docs.flatMap(d => d.data().segs || []);
+  return fixTx(s.docs.flatMap(d => d.data().segs || []));
 }
+
+/* ---------- 字幕の手直し(表示するときに毎回かける。元のデータは変えない) ---------- */
+// 1) 聞き間違いの言い換え: 決まった直し + みんなで使う辞書(設定で足せる)
+const DICT0 = [
+  [/古典\s*ラジオ|古なラジオ|古天ラジオ|コテンラジオ|古典RADIO/g, "COTEN RADIO"],
+  [/株式会社(?:古典|御殿|古天|コテン|個展|固定)/g, "株式会社COTEN"],
+  [/(?:古典|御殿|個展)(?=の(?:深井|ヤンヤン|樋口|楊|皆|みな|メンバー|社員|番組|ラジオ))/g, "COTEN"],
+  [/樋口(?:清則|清典|聖則|清徳|聖徳)/g, "樋口聖典"], [/口清典/g, "樋口聖典"],
+  [/深井(?:龍之助|竜之介|竜之助|隆之介|隆之助)/g, "深井龍之介"],
+  [/用意師|用い師|楊英志|楊叡之/g, "楊睿之"],
+  [/株式会社ブック/g, "株式会社BOOK"],
+];
+let userDict = [], userDictText = "";
+function setUserDict(text) {
+  userDictText = String(text || "");
+  userDict = userDictText.replace(/\r/g, "").split("\n").map(l => l.split(/\s*(?:→|=>|->|\t)\s*/)).filter(p => p.length === 2 && p[0].trim()).map(p => [p[0].trim(), p[1].trim()]);
+}
+const fixText = t => { let x = String(t); for (const [re, to] of DICT0) x = x.replace(re, to); for (const [a, b] of userDict) x = x.split(a).join(b); return x; };
+// 2) 区切り直し: 8秒ごとに言葉の途中で切れている字幕を、文の終わりで切り直す(時刻は文字数で按分)
+const SEG_END = /(?:ですよね|ですね|ですよ|ですか|ですけども|ですけど|です|ますよね|ますね|ますよ|ますか|ます|でしたね|でした|ましたね|ました|けれども|じゃないですか|と思います|ましょう|[。？！?!])$/;
+const SEG_SOFT = /(?:から|ので|けど|けども|ですが|ますが|んで|たら|ですし|ますし|、)$/;
+const SEG_MID = /(?:を|として|に対して|という|ために|とか)$/;
+function reseg(segs) {
+  if (!segs.length || segs.some(s => s.w && s.w.length)) return segs; // 単語ごとの時刻があるものは、そのまま
+  const ch = [];
+  for (const s of segs) { const t = String(s.t || ""); const L = t.length || 1; for (let i = 0; i < t.length; i++) ch.push([t[i], s.s + (s.e - s.s) * i / L, s.s + (s.e - s.s) * (i + 1) / L]); ch.push(null); }
+  const out = []; let buf = "", st = 0, en = 0;
+  const flush = () => { const t = buf.trim(); if (t && !/^[。、\s]+$/.test(t)) out.push({ s: st, e: en, t }); buf = ""; };
+  for (let i = 0; i < ch.length; i++) {
+    const c = ch[i];
+    if (c === null) { const nx = ch[i + 1]; if (buf && nx && nx[1] - en > 1.2) flush(); continue; } // 1.2秒より長い間があれば切る
+    if (!buf) st = c[1]; buf += c[0]; en = c[2];
+    let j = i + 1; while (ch[j] === null) j++; const nx = ch[j] ? ch[j][0] : "";
+    const len = buf.trim().length;
+    const cont = "ねよかけがしたすっのんとても。、？！?!".includes(nx);
+    if (len >= 5 && SEG_END.test(buf) && !cont) flush();
+    else if (len >= 34 && SEG_SOFT.test(buf) && !cont) flush();
+    else if (len >= 44 && SEG_MID.test(buf) && !cont) flush();
+    else if (len >= 80) flush();
+  }
+  flush();
+  return out;
+}
+const fixTx = segs => reseg(segs).map(s => ({ ...s, t: fixText(s.t) }));
 
 /* ---------- 状態 ---------- */
 let me = null, episodes = [], view = { name: "home" }, ep = null, segs = [], items = [], unsubItems = null, unsubEps = null, tab = "tx", curSeg = -1;
@@ -110,6 +154,7 @@ function renderLogin() {
 }
 function startData() {
   if (unsubEps) return;
+  getDoc(doc(db, "config", "txdict")).then(d => { if (d.exists()) { setUserDict(d.data().rules); if (view.name === "ep" && ep) loadTranscript(ep.id).then(x => { segs = x; renderEp(); }).catch(() => {}); } }).catch(() => {});
   unsubEps = onSnapshot(query(collection(db, "episodes"), orderBy("createdAt", "desc")), s => { episodes = s.docs.map(d => ({ id: d.id, ...d.data() })); if (view.name === "home") renderHome(); }, e => banner("データを読めなかった(" + e.code + ")"));
 }
 addEventListener("hashchange", route);
@@ -767,7 +812,12 @@ async function renderSaved() {
   el.innerHTML = all.length ? all.map(x => { const e = episodes.find(y => y.driveFileId === x.k); return `<div class="srow"><span>${e ? esc(`${e.series || ""} ${e.no || ""}`.trim()) : "(一覧にないエピソード)"} <span class="meta">${mb(x.size)}</span></span><button type="button" class="sm ghost" data-rm="${esc(x.k)}">端末から消す</button></div>`; }).join("") + `<div class="meta">合計 ${mb(all.reduce((a, x) => a + x.size, 0))}</div>` : '<span class="meta">まだ保存された音源はない。</span>';
   el.querySelectorAll("[data-rm]").forEach(b => b.onclick = async () => { await idbDel(b.dataset.rm); if (ep && ep.driveFileId === b.dataset.rm) { offlineHas = false; setAStat("音源: 端末から消した(いまは再生できる。次に開くとまた保存される)"); } await renderSaved(); if (view.name === "home") renderHome(); });
 }
-$("#setBtn").onclick = () => { applyTheme(curTheme()); renderSaved(); $("#setDlg").showModal(); };
+$("#setBtn").onclick = () => { applyTheme(curTheme()); renderSaved(); $("#dictText").value = userDictText; $("#dictMsg").textContent = ""; $("#setDlg").showModal(); };
+$("#dictSave").onclick = async () => {
+  const text = $("#dictText").value; $("#dictMsg").textContent = "保存中…";
+  try { const b = writeBatch(db); b.set(doc(db, "config", "txdict"), { rules: text, by: me?.email || "", at: Date.now() }); await b.commit(); setUserDict(text); $("#dictMsg").textContent = "保存した。開いている字幕に反映した。"; if (view.name === "ep" && ep) { segs = await loadTranscript(ep.id); renderEp(); } }
+  catch (e) { $("#dictMsg").textContent = "保存できなかった(" + (e.code || e.message) + ")"; }
+};
 $("#setClose").onclick = () => $("#setDlg").close();
 document.querySelectorAll("#themeRow [data-theme]").forEach(b => b.onclick = () => { try { localStorage.setItem("onsei-theme", b.dataset.theme); } catch (e) {} applyTheme(b.dataset.theme); });
 matchMedia("(prefers-color-scheme: dark)").addEventListener?.("change", () => applyTheme(curTheme()));
