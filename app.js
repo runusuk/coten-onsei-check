@@ -183,19 +183,36 @@ async function writeSegs(epId, col, list) {
   await b.commit();
 }
 async function rawSegs(epId, col) { const s = await getDocs(query(collection(db, "episodes", epId, col), orderBy("__name__"))); return s.docs.flatMap(d => d.data().segs || []); }
-async function aiApply(changes) {
-  const id = ep.id; if (!ep.txFixed) await writeSegs(id, "txOrig", await rawSegs(id, "transcript")); // 元の字幕を控えておく(戻せるように)
-  const next = segs.map(x => ({ s: x.s, e: x.e, t: x.t })); changes.forEach(c => { if (next[c.i]) next[c.i].t = c.to; });
+// 直しを保存する(どのエピソードにも使える)。最初の1回は元の字幕を txOrig に控える
+async function applyTxFix(id, changes) {
+  const e = episodes.find(x => x.id === id) || (ep && ep.id === id ? ep : null); if (!e) throw new Error("エピソードが見つからない");
+  const raw = await rawSegs(id, "transcript"); if (!raw.length) throw new Error("字幕がまだない");
+  if (!e.txFixed) await writeSegs(id, "txOrig", raw);
+  const next = (e.txFixed ? raw : reseg(raw)).map(x => ({ s: x.s, e: x.e, t: fixText(x.t) })); let n = 0;
+  changes.forEach(c => { const cur = next[c.i]; if (cur && c.to && (c.from == null || cur.t === c.from) && cur.t !== c.to) { cur.t = String(c.to); n++; } });
   await writeSegs(id, "transcript", next);
   await updateDoc(doc(db, "episodes", id), { txFixed: true, txFixedAt: Date.now(), txFixedBy: me.email, chunks: Math.ceil(next.length / 150) });
-  ep = { ...ep, txFixed: true }; segs = next.map(x => ({ ...x, t: fixText(x.t) }));
+  if (ep && ep.id === id) { ep = { ...ep, txFixed: true }; segs = next; }
+  return n;
 }
-async function aiRevert() {
-  const id = ep.id, orig = await rawSegs(id, "txOrig"); if (!orig.length) throw new Error("元の字幕の控えがない");
+async function aiApply(changes) { return applyTxFix(ep.id, changes); }
+async function revertTx(id) {
+  const orig = await rawSegs(id, "txOrig"); if (!orig.length) throw new Error("元の字幕の控えがない");
   await writeSegs(id, "transcript", orig);
   await updateDoc(doc(db, "episodes", id), { txFixed: false, chunks: Math.ceil(orig.length / 150) });
-  ep = { ...ep, txFixed: false }; segs = fixTx(orig);
+  if (ep && ep.id === id) { ep = { ...ep, txFixed: false }; segs = fixTx(orig); }
 }
+async function aiRevert() { return revertTx(ep.id); }
+// ウルナンムのチャットから字幕を直すための入口(ログイン済みの画面でだけ動く)
+window.onsei = {
+  list: () => episodes.map(e => ({ id: e.id, series: e.series, no: e.no, title: e.title, tx: !!e.chunks, fixed: !!e.txFixed, script: e.scriptUrl || "" })),
+  lines: async id => { const e = episodes.find(x => x.id === id); const raw = await rawSegs(id, "transcript"); return (e && e.txFixed ? raw : reseg(raw)).map(x => fixText(x.t)); },
+  fix: async (id, changes) => { const n = await applyTxFix(id, changes); if (view.name === "ep") renderEp(); return n; },
+  revert: async id => { await revertTx(id); if (view.name === "ep") renderEp(); return true; },
+  dict: () => userDictText,
+  setDict: async text => { const b = writeBatch(db); b.set(doc(db, "config", "txdict"), { rules: text, by: me?.email || "", at: Date.now() }); await b.commit(); setUserDict(text); if (view.name === "ep" && ep) { segs = await loadTranscript(ep.id); renderEp(); } return userDict.length; },
+  docText: async docId => (await (await gdrive(`files/${docId}/export?mimeType=text/plain`)).text()),
+};
 let aiOpen = false, aiState = { busy: false, msg: "", changes: null, skipped: 0 };
 function aiPanel() {
   const st = aiState, hasKey = !!aiKey(); let sc = ep.scriptUrl || ""; if (!sc) { try { sc = localStorage.getItem("onsei-script-" + normName(ep.series)) || ""; } catch (e) {} }
@@ -207,7 +224,7 @@ function aiPanel() {
   }
   return `<div class="card aip"><b>AIで字幕を全部直す</b>
     <p class="sub">台本と前後の文脈から、人名や用語の聞き間違いを直す。話した言葉そのものは変えない(「はい」「えー」も残す)。直す前に、どこをどう直すかを一覧で見せる。</p>
-    ${hasKey ? "" : '<p class="sub" style="color:var(--red);font-weight:700">先に、右上の「設定」でAnthropicのキーを入れて。</p>'}
+    ${hasKey ? "" : '<p class="sub"><b>いまの頼み方:</b> ウルナンムのチャットで「〇〇編の字幕直して」と言う。ウルナンムが台本と字幕を読んで直し、ここに反映する。(このボタンから直すには、設定にAnthropicのキーが要る)</p>'}
     <label style="margin-top:8px">台本のリンク <span class="hint">Googleドキュメント。空でも動くが、あるほうが正確</span><input id="aiScript" placeholder="https://docs.google.com/document/d/…" value="${esc(sc)}"></label>
     <div class="row" style="margin-top:10px"><button type="button" class="pri" id="aiGo" ${hasKey && !st.busy ? "" : "disabled"}>この回の字幕を直す</button>${ep.txFixed ? '<button type="button" class="sm" id="aiUndo">AIで直す前の字幕に戻す</button>' : ""}<button type="button" class="ghost" id="aiClose">閉じる</button></div>
     <p class="meta" id="aiMsg">${esc(st.msg)}</p></div>`;
@@ -630,7 +647,7 @@ function renderTx() {
     return;
   }
   const fbAt = items.filter(x => x.kind !== "mine");
-  b.innerHTML = (aiOpen ? aiPanel() : "") + `<div class="txbar"><span class="meta">${COARSE ? "行を押すと指示を作れる(長押しで一部だけ選べる)。時刻を押すとそこから再生。" : "文字を選ぶと、カット・差し替えの指示を作れる。時刻を押すとそこから再生。"}</span><span class="txtools">${aiOpen ? "" : `<button type="button" class="sm" id="aiOpenBtn">AIで直す${ep.txFixed ? " ✓" : ""}</button>`}<label class="follow"><input type="checkbox" id="follow" ${followOn ? "checked" : ""}> 再生に合わせて動かす</label></span></div>
+  b.innerHTML = (aiOpen ? aiPanel() : "") + `<div class="txbar"><span class="meta">${COARSE ? "行を押すと指示を作れる(長押しで一部だけ選べる)。時刻を押すとそこから再生。" : "文字を選ぶと、カット・差し替えの指示を作れる。時刻を押すとそこから再生。"}</span><span class="txtools">${aiOpen ? "" : `<button type="button" class="sm" id="aiOpenBtn">${ep.txFixed ? "字幕は直し済み ✓" : "字幕を直す"}</button>`}<label class="follow"><input type="checkbox" id="follow" ${followOn ? "checked" : ""}> 再生に合わせて動かす</label></span></div>
   <div class="tx" id="tx">${segs.map((s, i) => { const ms = marksFor(i); let x = esc(s.t); ms.forEach(m => { const q = esc(m.quote); if (q && x.includes(q)) x = x.replace(q, `<mark>${q}</mark>`); }); const fs = fbAt.filter(f => (f.start || 0) >= s.s && (f.start || 0) < (segs[i + 1] ? segs[i + 1].s : Infinity)); const bd = [...new Set(fs.map(f => f.kind))].map(k => `<span class="tag who-${k}">${WHO[k] || "他"}</span>`).join(""); return `<div class="seg${ms.length ? " has" : ""}" data-i="${i}"><span class="t" data-seek="${s.s}">${fmt(s.s)}</span><span class="x">${x}</span>${bd ? `<span class="fbb" data-gofb title="指摘を見る">${bd}</span>` : ""}</div>`; }).join("")}</div>`;
   b.querySelectorAll("[data-gofb]").forEach(el => el.onclick = () => { tab = "fb"; renderEp(); });
   b.querySelectorAll("[data-seek]").forEach(el => el.onclick = () => { seek(+el.dataset.seek); audio.play().catch(() => {}); });
