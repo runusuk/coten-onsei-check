@@ -34,7 +34,7 @@ const idbDel = async k => { const d = await idb; return new Promise(r => { const
 const TOKEN_KEY = "onsei-drive-token";
 let driveToken = null;
 try { const t = JSON.parse(sessionStorage.getItem(TOKEN_KEY) || "null"); if (t && t.exp > Date.now()) driveToken = t.v; } catch (e) {}
-function setToken(v) { driveToken = v; try { sessionStorage.setItem(TOKEN_KEY, JSON.stringify({ v, exp: Date.now() + 50 * 60 * 1000 })); } catch (e) {} try { titlesSoon(); inboxSoon(); } catch (e) {} }
+function setToken(v) { driveToken = v; try { sessionStorage.setItem(TOKEN_KEY, JSON.stringify({ v, exp: Date.now() + 50 * 60 * 1000 })); } catch (e) {} try { titlesSoon(); inboxSoon(); fubiSoon(); } catch (e) {} }
 async function connectDrive() { const r = await signInWithPopup(auth, provider); const c = GoogleAuthProvider.credentialFromResult(r); if (c && c.accessToken) setToken(c.accessToken); return driveToken; }
 const driveIdOf = u => { const m = String(u || "").match(/\/d\/([A-Za-z0-9_-]{20,})/) || String(u || "").match(/[?&]id=([A-Za-z0-9_-]{20,})/); return m ? m[1] : (/^[A-Za-z0-9_-]{25,}$/.test(String(u || "").trim()) ? String(u).trim() : null); };
 async function driveDownload(fileId, onProg) {
@@ -569,6 +569,7 @@ function epStatus(e) { const h = heardOf(e.id); if (e.done) return ["確認済�
 const statusSum = eps => { const c = {}; eps.forEach(e => { const k = epStatus(e)[0].replace(/\s\d+$/, ""); c[k] = (c[k] || 0) + 1; }); return ["確認済み", "投稿済み", "指示あり", "聞いている途中", "未着手"].filter(k => c[k]).map(k => `${k} ${c[k]}`).join("　"); };
 function renderHome() {
   $("#player").hidden = true;
+  if (driveToken) { try { titlesSoon(); inboxSoon(); fubiSoon(); } catch (e) {} } // ドライブにつながっていれば、開くたびに自動で見に行く(それぞれ数分に1回まで)
   if (!episodes.length) editMode = false;
   [...pick].forEach(id => { if (!episodes.some(e => e.id === id)) pick.delete(id); });
   const by = {}; episodes.forEach(e => (by[e.series || "(シリーズなし)"] ??= []).push(e));
@@ -576,12 +577,14 @@ function renderHome() {
     const inner = `<span class="no">${esc(e.no || "")}</span><span class="epm"><span class="ept">${esc(e.title || "(タイトルなし)")}</span><span class="meta">${[e.duration ? fmt(e.duration) : "", heard, e.backlogKey ? "Backlog " + esc(String(e.backlogKey).replace(/^.*-/, "#")) : ""].filter(Boolean).join("　")}</span><span class="flags"><span class="tag st ${st[1]}">${esc(st[0])}</span>${e.fbPending ? `<span class="tag">未判断の指摘 ${e.fbPending}</span>` : ""}${e.chunks ? "" : '<span class="tag warn">文字起こしなし</span>'}${e.ver ? `<span class="tag">第${e.ver}版</span>` : ""}${e.titleProv ? '<span class="tag org">題名は案</span>' : ""}${savedKeys.has(e.driveFileId) ? '<span class="tag">端末に保存済み</span>' : ""}</span></span>`;
     return editMode ? `<label class="ep pickrow"><input type="checkbox" data-pick="${esc(e.id)}" ${pick.has(e.id) ? "checked" : ""}>${inner}</label>` : `<a class="ep" href="#ep-${esc(e.id)}">${inner}<span class="chev" aria-hidden="true">›</span></a>`; };
   $("#app").innerHTML = `<div class="row" style="justify-content:space-between"><h1>エピソード</h1><span class="row">${episodes.length ? `<button type="button" class="ghost" id="editBtn">${editMode ? "やめる" : "選んで削除"}</button>` : ""}${editMode ? "" : '<a class="btn pri" href="#new">＋ 追加</a>'}</span></div>` +
+    (!editMode && !driveToken && navigator.onLine ? `<p class="meta ttlrow">ドライブにまだつながっていない。<button type="button" class="sm" id="driveGo">つないで、FUBIの新しい音源と字幕を確認する</button></p>` : "") +
     (!editMode && episodes.some(e => e.titleProv || !e.title) ? `<p class="meta ttlrow">題名がまだ案か空の回がある。<button type="button" class="sm" id="ttlBtn">最新の題名を取り込む</button></p>` : "") +
     (editMode ? `<p class="meta">消したいエピソードにチェックを入れる。消えるのは、このアプリの中の登録・文字起こし・指摘・指示と、端末に保存した音源。ドライブにある元の音源ファイルは消えない。</p><div class="row"><button type="button" class="sm" id="pickAll">${episodes.every(e => pick.has(e.id)) ? "全部外す" : `全部選ぶ(${episodes.length}本)`}</button></div>` : "") +
     (episodes.length ? Object.entries(by).map(([s, eps]) => `<section class="series"><div class="row" style="justify-content:space-between"><h2>${esc(s)}</h2>${editMode ? `<button type="button" class="sm ghost" data-all="${esc(s)}">このシリーズを全部選ぶ</button>` : ""}</div><div class="meta sersum">${statusSum(eps)}</div>${eps.sort((a, b) => String(a.no).localeCompare(String(b.no), "ja", { numeric: true })).map(row).join("")}</section>`).join("") : `<p class="empty">まだエピソードがない。「＋ 追加」から作って。</p>`) +
     (!editMode && episodes.length ? `<p class="meta inboxrow"><button type="button" class="sm" id="inboxBtn">ウルナンムが用意した指摘を取り込む</button><br><span class="hint">ウルナンム(Claudeのチャット)に頼んだ指摘を、ドライブから読んで各回に入れる。橋本さんの指摘や、AIチェックの指摘など。何度押しても二重には入らない。</span></p>` : "") +
     (editMode ? `<div class="delbar"><button type="button" class="danger" id="delGo" ${pick.size ? "" : "disabled"}>${delArmed ? `本当に ${pick.size} 本を削除する(元に戻せない)` : `選んだ ${pick.size} 本を削除`}</button><span class="meta" id="delMsg"></span></div>` : "");
   const eb = $("#editBtn"); if (eb) eb.onclick = () => { editMode = !editMode; pick.clear(); delArmed = false; renderHome(); };
+  const dg = $("#driveGo"); if (dg) dg.onclick = async () => { dg.disabled = true; dg.textContent = "つないでいる…"; try { await connectDrive(); } catch (x) { toast("ドライブにつなげなかった: " + (x.message || x)); } if (view.name === "home") renderHome(); };
   const ib = $("#inboxBtn"); if (ib) ib.onclick = async () => { ib.disabled = true; ib.textContent = "ドライブを見ている…"; try { const r = await checkInbox(true); toast(r.n ? `指摘を${r.n}件取り込んだ(${r.eps}本)` : "新しく取り込むものはなかった", null, null, 8000); } catch (x) { toast("取り込めなかった: " + (x.message || x), null, null, 8000); } if (view.name === "home") renderHome(); };
   const tb = $("#ttlBtn"); if (tb) tb.onclick = async () => { tb.disabled = true; tb.textContent = "取り込み中…"; try { const n = await refreshTitles(true); toast(n ? `題名を${n}本更新した` : "新しい題名はなかった"); } catch (x) { toast("題名を取り込めなかった: " + (x.message || x)); } if (view.name === "home") renderHome(); };
   if (!editMode) return;
@@ -734,6 +737,33 @@ async function checkInbox(force) {
 function inboxSoon() { if (Date.now() - inboxAt < 5 * 60 * 1000) return; inboxAt = Date.now(); setTimeout(() => checkInbox(false).then(r => { if (r.n) toast(`ウルナンムからの指摘を${r.n}件取り込んだ(${r.eps}本)`, null, null, 8000); }).catch(() => {}), 2500); }
 
 let cand = [], candMsg = "";
+// FUBIが編集済みの音源を置く場所を、自動で見に行く。共有ドライブの「10_本編」の下に、シリーズごとのフォルダ(例: s52_アベドとユヌス)があり、最新の版がその直下、古い版は中の old に入る
+const FUBI_ROOT = "1yZiUIi9JElcr_zuag4TUdbEq8pmvrJLW";
+let fubiAt = 0, fubiBusy = false;
+async function watchFubi(force) {
+  if (fubiBusy || !navigator.onLine || !me || (!driveToken && !force)) return { n: 0, rp: 0 };
+  fubiBusy = true; fubiAt = Date.now();
+  try {
+    const since = new Date(Date.now() - 30 * 864e5).toISOString(); // この30日に動きのあったシリーズだけ見る
+    const folders = (await driveList(`'${FUBI_ROOT}' in parents and mimeType='application/vnd.google-apps.folder' and trashed=false and modifiedTime > '${since}'`, "id,name,modifiedTime")).filter(f => /^s\d+_/i.test(f.name));
+    const rows = [];
+    for (const fo of folders.slice(0, 6)) {
+      const list = await driveList(`'${fo.id}' in parents and trashed=false`, "id,name,mimeType,size,modifiedTime,createdTime");
+      list.forEach(f => { if (f.mimeType !== "application/vnd.google-apps.folder" && (AUDIO_RE.test(f.name) || /^audio\//.test(f.mimeType))) rows.push({ ...parseAudioName(f.name), fileName: f.name, driveFileId: f.id, size: +f.size || 0, mtime: f.modifiedTime || "", ctime: Date.parse(f.createdTime || f.modifiedTime || "") || 0 }); });
+    }
+    if (!rows.length) return { n: 0, rp: 0 };
+    const keep = cand, now = Date.now(); // 取り込みの画面で候補を見ている最中かもしれないので、あとで戻す
+    try {
+      await finishCand(rows, await loadTxIndex());
+      // 自動で入れるのは2つだけ: まだ登録のない回(この3週間に置かれたもの)／登録済みの回の、登録したあとに置かれた新しい版
+      cand.forEach(c => { const cur = c.replaces ? episodes.find(e => e.id === c.replaces) : null; c.on = c.on && !c.done && c.n > 0 && (cur ? c.ctime > (cur.verAt || cur.createdAt || 0) : now - c.ctime < 21 * 864e5); });
+      const n = cand.filter(c => c.on).length, rp = cand.filter(c => c.on && c.replaces).length;
+      if (n) await importCand(() => {});
+      return { n, rp };
+    } finally { cand = keep; }
+  } finally { fubiBusy = false; }
+}
+function fubiSoon() { if (Date.now() - fubiAt < 10 * 60 * 1000) return; fubiAt = Date.now(); setTimeout(() => watchFubi(false).then(r => { if (r.n) { toast(`FUBIのフォルダから${r.n}本を取り込んだ` + (r.rp ? `(うち新しい版への差し替え${r.rp}本)` : ""), null, null, 9000); if (view.name === "home") renderHome(); } }).catch(() => {}), 3500); }
 async function scanFolder(link) {
   const fid = folderIdOf(link); if (!fid) throw new Error("フォルダのリンクを貼って(https://drive.google.com/drive/folders/…)");
   const files = []; const queue = [fid]; let seen = 0;
