@@ -10,6 +10,7 @@ const auth = getAuth(fb);
 const db = initializeFirestore(fb, { localCache: persistentLocalCache({ tabManager: persistentMultipleTabManager() }) });
 const provider = new GoogleAuthProvider();
 provider.addScope("https://www.googleapis.com/auth/drive.readonly");
+provider.addScope("https://www.googleapis.com/auth/drive.file"); // 自分で作ったフォルダ・ファイルにだけ書ける(指示の写しを置くのに使う)
 provider.setCustomParameters({ hd: "coten.co.jp", prompt: "select_account" });
 
 /* ---------- 小道具 ---------- */
@@ -1577,6 +1578,50 @@ async function blPost(issueKey, text) {
     throw new Error("投稿を確かめられなかった。Backlogの課題を開いて、付いているか見て。付いていなければコピーして貼って");
   }
 }
+/* ---------- 指示の写しをドライブに置く ----------
+   FUBIに出した指示の写しを、自分のドライブの「オベロス_書き出し」に置く。オベロスを開いていない間に、
+   クラウド側の見張り(ウルナンム)が、FUBIの修正版に指示が反映されたかを確かめるのに使う。
+   このアプリが書けるのは、自分で作ったこのフォルダと、その中のファイルだけ */
+const EXPORT_DIR = "オベロス_書き出し", GUP = "https://www.googleapis.com/upload/drive/v3/files", GFI = "https://www.googleapis.com/drive/v3/files";
+async function gwrite(method, url, body, type) {
+  if (!driveToken) { const e = new Error("ドライブにつながっていない"); e.status = 401; throw e; }
+  const r = await fetch(url, { method, headers: { Authorization: "Bearer " + driveToken, "Content-Type": type }, body });
+  if (!r.ok) { const e = new Error("ドライブに書けなかった(" + r.status + ")"); e.status = r.status; throw e; }
+  return r.json();
+}
+const exportWho = () => String(me?.email || "x").replace(/[^a-z0-9]/gi, "_");
+async function exportDir(fresh) {
+  if (!fresh) { const st = await getDoc(doc(db, "config", "export")).catch(() => null); const id = st && st.exists() ? (st.data().folders || {})[exportWho()] : ""; if (id) return id; }
+  const j = await gwrite("POST", GFI + "?fields=id", JSON.stringify({ name: EXPORT_DIR, mimeType: "application/vnd.google-apps.folder" }), "application/json");
+  const b = writeBatch(db); b.set(doc(db, "config", "export"), { folders: { [exportWho()]: j.id } }, { merge: true }); await b.commit();
+  return j.id;
+}
+// ファイル名は、音源の名前から版を取ったもの(s52_01_アベドとユヌス)。見張りは、これで新しい版と結び付ける
+const exportBase = e => { const n = String(e.srcName || "").replace(/\.[a-z0-9]+$/i, ""); return n ? n.replace(/-\d+$/, "") : `${e.series || ""}_${e.no || ""}`; };
+function exportPayload(e, text) {
+  // どの版を聞いて出した指示か。投稿したあと、置く前に版が差し替わっていたら、投稿したときの版
+  const src = (e.postedAt && (e.exportedAt || 0) < e.postedAt && e.postedSrc) || e.srcName || "", r1 = x => Math.round((+x || 0) * 10) / 10;
+  const ok = i => !i.expSrc || i.expSrc === src; // 前の版のときに出し終えた指示は入れない(時刻が前の版のものなので)
+  const out = [];
+  items.filter(i => i.kind === "mine" && ok(i)).forEach(i => out.push({ id: i.id, src: "mine", act: i.type || "", t0: r1(i.start), t1: r1(i.end ?? i.start), text: i.quote || "", instruction: String(i.instruction || i.note || "").slice(0, 400) }));
+  fbThreads().filter(t => t.head.decision === "採用" && ok(t.head)).forEach(t => { const i = t.head; out.push({ id: i.id, src: i.kind, act: i.type || "", t0: r1(i.start), t1: r1(i.end ?? i.start), text: i.quote || "", instruction: String(i.body || "").slice(0, 400), decision: "採用", reply: String(i.reply || "").slice(0, 200) }); });
+  out.sort((a, b) => a.t0 - b.t0);
+  return { type: "onsei-export", v: 1, series: e.series || "", no: e.no || "", title: e.title || "", backlogKey: e.backlogKey || "", audioName: src, audioId: e.localOnly ? "" : (e.driveFileId || ""), ver: e.ver || 0, postedAt: e.postedAt || null, exportedAt: Date.now(), by: me?.email || "", text: text || "", items: out };
+}
+async function exportInstr(text) {
+  const e = ep, p = exportPayload(e, text), body = JSON.stringify(p, null, 1), name = `オベロス指示__${exportBase(e)}.json`;
+  let fid = e.exportFileId || "";
+  if (fid) { try { await gwrite("PATCH", `${GUP}/${fid}?uploadType=media&fields=id`, body, "application/json"); } catch (x) { if (x.status !== 404) throw x; fid = ""; } }
+  if (!fid) {
+    const mk = async dir => { const bd = "obx" + Date.now().toString(36), meta = JSON.stringify({ name, parents: [dir], mimeType: "application/json" }); return (await gwrite("POST", GUP + "?uploadType=multipart&fields=id", `--${bd}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${meta}\r\n--${bd}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${body}\r\n--${bd}--`, "multipart/related; boundary=" + bd)).id; };
+    try { fid = await mk(await exportDir(false)); } catch (x) { if (x.status !== 404) throw x; fid = await mk(await exportDir(true)); } // フォルダが消されていたら作り直す
+  }
+  const b = writeBatch(db); b.update(doc(db, "episodes", e.id), { exportFileId: fid, exportedAt: Date.now(), exportN: p.items.length, exportSrc: p.audioName });
+  if (p.audioName) p.items.forEach(i => { const it = items.find(x => x.id === i.id); if (it && !it.expSrc) b.update(doc(db, "episodes", e.id, "items", i.id), { expSrc: p.audioName }); });
+  await b.commit();
+  return p.items.length;
+}
+const expTried = new Set();
 function renderOut() {
   const b = $("#tabBody"); const o = buildOut(); const has = !!blKey();
   b.innerHTML = `<div class="card"><b>ここは、FUBIに修正を頼む最後の画面。</b>
@@ -1588,7 +1633,24 @@ function renderOut() {
   <p class="meta" style="margin:8px 0 0">投稿に使うBacklogのキー: ${has ? "✓ この端末に保存済み" : '未設定 <button type="button" class="sm" id="blKeyGo">設定で入れる</button>'}</p>
   <div class="row" style="margin-top:12px"><button class="pri" id="blGo" ${o.text ? "" : "disabled"}>Backlogに投稿</button><button id="cp">コピー</button>${ep.backlogKey ? `<a class="btn ghost" target="_blank" rel="noopener" href="https://coten.backlog.com/view/${esc(ep.backlogKey)}">課題を開く</a>` : ""}<button class="ghost" id="doneBtn">${ep.done ? "確認済みを外す" : "確認済みにする"}</button></div>
   <p class="meta" id="cpm">${ep.postedAt ? "前回の投稿: " + new Date(ep.postedAt).toLocaleString("ja-JP") : ""}</p>
-  <p class="hint">「コピー」は、文面だけ写して、自分でBacklogに貼りたいときに使う。「確認済みにする」は、一覧でこの回に済みの印を付けるだけで、Backlogには何も送らない。</p>`;
+  <p class="hint">「コピー」は、文面だけ写して、自分でBacklogに貼りたいときに使う。「確認済みにする」は、一覧でこの回に済みの印を付けるだけで、Backlogには何も送らない。</p>
+  <p class="meta" id="expRow" style="margin-top:14px">反映チェック用の写し: <span id="expSt"></span> <button type="button" class="sm" id="expGo" hidden></button></p>
+  <p class="hint">上の指示の写しを、自分のドライブ(フォルダ「オベロス_書き出し」)に置く。FUBIの修正版が届くと、オベロスを開いていなくても、AIがこの写しと照らし合わせて、指示が反映されたかを確かめる。投稿すると自動で置く。</p>`;
+  const expWhen = () => ep.exportedAt ? `✓ ${new Date(ep.exportedAt).toLocaleString("ja-JP", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" })} に置いた(${ep.exportN ?? 0}件)` : "まだ置いていない";
+  const expShow = (t, btn) => { const st = $("#expSt"), g = $("#expGo"); if (!st || !g) return; st.textContent = t; g.hidden = !btn; g.disabled = false; if (btn) g.textContent = btn; };
+  const expRun = async tap => {
+    const g = $("#expGo"); if (g) g.disabled = true; expShow("ドライブに置いている…");
+    try {
+      if (!driveToken) { if (!tap) throw Object.assign(new Error("ドライブにつながっていない"), { status: 401 }); await connectDrive(); }
+      let n; try { n = await exportInstr(o.text); }
+      catch (x) { if (!tap || (x.status !== 401 && x.status !== 403)) throw x; await connectDrive(); n = await exportInstr(o.text); } // 書く許可がまだ無いときは、つなぎ直すと許可を聞かれる
+      expShow(`✓ いま置いた(${n}件)`, "置き直す");
+    } catch (x) { expShow(x.status === 401 || x.status === 403 ? "まだ置けていない(ドライブにつないで、書く許可を出す必要がある)" : "置けなかった: " + (x.message || x), "ドライブにつないで置く"); }
+  };
+  expShow(o.text ? expWhen() : "指示がまだ無い", o.text ? (ep.exportedAt ? "置き直す" : "ドライブに置く") : "");
+  { const g = $("#expGo"); if (g) g.onclick = () => expRun(true); }
+  // 投稿したあと、まだ置いていなければ、ドライブにつながっているときに1回だけ自動で置く
+  if (o.text && ep.postedAt && (ep.exportedAt || 0) < ep.postedAt && driveToken && !expTried.has(ep.id + ":" + ep.postedAt)) { expTried.add(ep.id + ":" + ep.postedAt); expRun(false); }
   { const g = $("#blKeyGo"); if (g) g.onclick = () => $("#setBtn").click(); }
   $("#cp").onclick = () => navigator.clipboard.writeText(o.text).then(() => $("#cpm").textContent = "コピーした", () => $("#cpm").textContent = "コピーできなかった");
   $("#doneBtn").onclick = () => updateDoc(doc(db, "episodes", ep.id), { done: !ep.done });
@@ -1600,7 +1662,7 @@ function renderOut() {
     if (!issue) { msg.textContent = "Backlogの課題キーを入れて。"; return; }
     if (!armed) { armed = true; btn.textContent = `上の内容を ${issue} に投稿する(確定)`; btn.style.background = "var(--red)"; btn.style.borderColor = "var(--red)"; btn.style.color = "#fff"; msg.textContent = "上の枠の文面が、そのまま深井名義のコメントになる。よければもう一度押す。"; return; }
     btn.disabled = true; msg.textContent = "投稿中…";
-    try { await blPost(issue, o.text); await updateDoc(doc(db, "episodes", ep.id), { postedAt: Date.now(), backlogKey: issue }); msg.textContent = "投稿した。"; }
+    try { await blPost(issue, o.text); await updateDoc(doc(db, "episodes", ep.id), { postedAt: Date.now(), backlogKey: issue, postedSrc: ep.srcName || "" }); msg.textContent = "投稿した。" + (driveToken ? "" : "反映チェック用の写しは、下の「ドライブに置く」を押すと置ける。"); }
     catch (x) { msg.textContent = "投稿できなかった: " + x.message; btn.disabled = false; }
     armed = false; btn.textContent = "Backlogに投稿"; btn.style = "";
   };
