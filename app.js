@@ -120,11 +120,40 @@ function route() {
 }
 
 /* ---------- ホーム ---------- */
+let editMode = false, pick = new Set(), delArmed = false;
+async function deleteEpisode(id) {
+  const e = episodes.find(x => x.id === id);
+  for (const col of ["transcript", "revTranscript", "items"]) {
+    const sn = await getDocs(collection(db, "episodes", id, col)); let b = writeBatch(db), n = 0;
+    for (const d of sn.docs) { b.delete(d.ref); if (++n % 400 === 0) { await b.commit(); b = writeBatch(db); } }
+    await b.commit();
+  }
+  await deleteDoc(doc(db, "episodes", id));
+  // 端末に保存した音源も消す(ほかのエピソードが同じ音源を使っていなければ)
+  if (e && e.driveFileId && !episodes.some(x => x.id !== id && !pick.has(x.id) && x.driveFileId === e.driveFileId)) { try { await idbDel(e.driveFileId); savedKeys.delete(e.driveFileId); } catch (x) {} }
+}
 function renderHome() {
   $("#player").hidden = true;
+  if (!episodes.length) editMode = false;
+  [...pick].forEach(id => { if (!episodes.some(e => e.id === id)) pick.delete(id); });
   const by = {}; episodes.forEach(e => (by[e.series || "(シリーズなし)"] ??= []).push(e));
-  $("#app").innerHTML = `<div class="row" style="justify-content:space-between"><h1>エピソード</h1><a class="btn pri" href="#new">＋ 追加</a></div>` +
-    (episodes.length ? Object.entries(by).map(([s, eps]) => `<section class="series"><h2>${esc(s)}</h2>${eps.sort((a, b) => String(a.no).localeCompare(String(b.no), "ja", { numeric: true })).map(e => `<a class="ep" href="#ep-${esc(e.id)}"><span class="no">${esc(e.no || "")}</span><span class="epm"><span class="ept">${esc(e.title || "(タイトルなし)")}</span><span class="meta">${e.duration ? fmt(e.duration) : "長さ不明"}${e.backlogKey ? " ・ " + esc(String(e.backlogKey).replace(/^.*-/, "#")) : ""}</span><span class="flags">${e.chunks ? '<span class="tag ok">文字起こしあり</span>' : '<span class="tag warn">文字起こしなし</span>'}${e.ver ? `<span class="tag">第${e.ver}版</span>` : ""}${e.titleProv ? '<span class="tag org">題名は案</span>' : ""}${savedKeys.has(e.driveFileId) ? '<span class="tag">端末に保存済み</span>' : ""}${e.done ? '<span class="tag">確認済み</span>' : ""}</span></span><span class="chev" aria-hidden="true">›</span></a>`).join("")}</section>`).join("") : `<p class="empty">まだエピソードがない。「＋ 追加」から作って。</p>`);
+  const row = e => { const inner = `<span class="no">${esc(e.no || "")}</span><span class="epm"><span class="ept">${esc(e.title || "(タイトルなし)")}</span><span class="meta">${e.duration ? fmt(e.duration) : "長さ不明"}${e.backlogKey ? " ・ " + esc(String(e.backlogKey).replace(/^.*-/, "#")) : ""}</span><span class="flags">${e.chunks ? '<span class="tag ok">文字起こしあり</span>' : '<span class="tag warn">文字起こしなし</span>'}${e.ver ? `<span class="tag">第${e.ver}版</span>` : ""}${e.titleProv ? '<span class="tag org">題名は案</span>' : ""}${savedKeys.has(e.driveFileId) ? '<span class="tag">端末に保存済み</span>' : ""}${e.done ? '<span class="tag">確認済み</span>' : ""}</span></span>`;
+    return editMode ? `<label class="ep pickrow"><input type="checkbox" data-pick="${esc(e.id)}" ${pick.has(e.id) ? "checked" : ""}>${inner}</label>` : `<a class="ep" href="#ep-${esc(e.id)}">${inner}<span class="chev" aria-hidden="true">›</span></a>`; };
+  $("#app").innerHTML = `<div class="row" style="justify-content:space-between"><h1>エピソード</h1><span class="row">${episodes.length ? `<button type="button" class="ghost" id="editBtn">${editMode ? "やめる" : "選んで削除"}</button>` : ""}${editMode ? "" : '<a class="btn pri" href="#new">＋ 追加</a>'}</span></div>` +
+    (editMode ? `<p class="meta">消したいエピソードにチェックを入れる。消えるのは、このアプリの中の登録・文字起こし・指摘・指示と、端末に保存した音源。ドライブにある元の音源ファイルは消えない。</p>` : "") +
+    (episodes.length ? Object.entries(by).map(([s, eps]) => `<section class="series"><div class="row" style="justify-content:space-between"><h2>${esc(s)}</h2>${editMode ? `<button type="button" class="sm ghost" data-all="${esc(s)}">このシリーズを全部選ぶ</button>` : ""}</div>${eps.sort((a, b) => String(a.no).localeCompare(String(b.no), "ja", { numeric: true })).map(row).join("")}</section>`).join("") : `<p class="empty">まだエピソードがない。「＋ 追加」から作って。</p>`) +
+    (editMode ? `<div class="delbar"><button type="button" class="danger" id="delGo" ${pick.size ? "" : "disabled"}>${delArmed ? `本当に ${pick.size} 本を削除する(元に戻せない)` : `選んだ ${pick.size} 本を削除`}</button><span class="meta" id="delMsg"></span></div>` : "");
+  const eb = $("#editBtn"); if (eb) eb.onclick = () => { editMode = !editMode; pick.clear(); delArmed = false; renderHome(); };
+  if (!editMode) return;
+  document.querySelectorAll("[data-pick]").forEach(cb => cb.onchange = () => { cb.checked ? pick.add(cb.dataset.pick) : pick.delete(cb.dataset.pick); delArmed = false; renderHome(); });
+  document.querySelectorAll("[data-all]").forEach(b => b.onclick = () => { const ids = (by[b.dataset.all] || []).map(e => e.id); const all = ids.every(i => pick.has(i)); ids.forEach(i => all ? pick.delete(i) : pick.add(i)); delArmed = false; renderHome(); });
+  $("#delGo").onclick = async () => {
+    if (!delArmed) { delArmed = true; renderHome(); return; }
+    const ids = [...pick]; const g = $("#delGo"); g.disabled = true; let n = 0;
+    try { for (const id of ids) { $("#delMsg").textContent = `${++n}/${ids.length} 本目を削除中…`; await deleteEpisode(id); pick.delete(id); } toast(`${ids.length}本を削除した`); }
+    catch (x) { banner("削除の途中で止まった: " + (x.message || x)); setTimeout(() => banner(""), 5000); }
+    delArmed = false; editMode = false; pick.clear(); renderHome();
+  };
 }
 /* ---------- 追加: フォルダからまとめて取り込む ---------- */
 const TX_FOLDER = "1lweRhqEZpEZXpmHC15KpL7v1EPjn6rr-"; // 共有ドライブ「coten radio 文字起こし」(放送済みの回のTSV)
