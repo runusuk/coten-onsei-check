@@ -249,8 +249,8 @@ $("#pRate1").onclick = () => { $("#pRate").value = 1; $("#pRate").dispatchEvent(
 document.addEventListener("pointerdown", e => { if (!e.target.closest(".speed")) { $("#speedPop").classList.remove("open"); $("#pRateBtn").setAttribute("aria-expanded", "false"); } });
 try { const r = localStorage.getItem("onsei-rate"); if (r) { $("#pRate").value = r; $("#pRateV").textContent = (+r).toFixed(2) + "x"; } } catch (x) {}
 audio.onloadedmetadata = () => { $("#pDur").textContent = fmt(audio.duration || 0); };
-audio.onplay = () => { pPlay.textContent = "❚❚"; pPlay.setAttribute("aria-label", "止める"); if ("mediaSession" in navigator) navigator.mediaSession.playbackState = "playing"; };
-audio.onpause = () => { pPlay.textContent = "▶"; pPlay.setAttribute("aria-label", "再生"); if ("mediaSession" in navigator) navigator.mediaSession.playbackState = "paused"; };
+audio.onplay = () => { pPlay.textContent = "❚❚"; pPlay.setAttribute("aria-label", "止める"); document.body.classList.add("playing"); if ("mediaSession" in navigator) navigator.mediaSession.playbackState = "playing"; };
+audio.onpause = () => { pPlay.textContent = "▶"; pPlay.setAttribute("aria-label", "再生"); document.body.classList.remove("playing"); if ("mediaSession" in navigator) navigator.mediaSession.playbackState = "paused"; };
 audio.ontimeupdate = () => {
   const t = audio.currentTime, d = audio.duration || 0;
   $("#pCur").textContent = fmt(t); $("#pDur").textContent = fmt(d);
@@ -586,7 +586,7 @@ window.onseiImport = async (d) => {
 function applyTheme(t) {
   const root = document.documentElement; root.style.colorScheme = (t === "light" || t === "dark") ? t : "";
   const dark = t === "dark" || (t !== "light" && matchMedia("(prefers-color-scheme: dark)").matches);
-  document.querySelector('meta[name="theme-color"]')?.setAttribute("content", dark ? "#111111" : "#ffffff");
+  document.querySelector('meta[name="theme-color"]')?.setAttribute("content", dark ? "#0f1115" : "#ffffff");
   document.querySelectorAll("#themeRow [data-theme]").forEach(b => b.classList.toggle("on", b.dataset.theme === (t || "auto")));
 }
 function curTheme() { try { return localStorage.getItem("onsei-theme") || "auto"; } catch (e) { return "auto"; } }
