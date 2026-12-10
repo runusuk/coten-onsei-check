@@ -147,8 +147,8 @@ const AI_SYS = `あなたは日本語のポッドキャスト「COTEN RADIO」�
 出力
 直した行だけを、1行に1件のJSONで出す: {"i":行番号,"t":"直した後の文"}
 直す行が1つもなければ NONE とだけ出す。説明やほかの文は書かない。`;
-async function aiCall(key, ctx, lines) {
-  const body = { model: AI_MODEL, max_tokens: 8000, system: AI_SYS, messages: [{ role: "user", content: [{ type: "text", text: ctx, cache_control: { type: "ephemeral" } }, { type: "text", text: "次の行を校正して。各行は「行番号<TAB>文」。\n\n" + lines }] }] };
+async function aiCall(key, ctx, lines, sys = AI_SYS, lead = "次の行を校正して。各行は「行番号<TAB>文」。\n\n") {
+  const body = { model: AI_MODEL, max_tokens: 8000, system: sys, messages: [{ role: "user", content: [...(ctx ? [{ type: "text", text: ctx, cache_control: { type: "ephemeral" } }] : []), { type: "text", text: lead + lines }] }] };
   for (let tries = 0; ; tries++) {
     const r = await fetch("https://api.anthropic.com/v1/messages", { method: "POST", headers: { "content-type": "application/json", "x-api-key": key, "anthropic-version": "2023-06-01", "anthropic-dangerous-direct-browser-access": "true" }, body: JSON.stringify(body) });
     if ((r.status === 429 || r.status === 529) && tries < 2) { await new Promise(z => setTimeout(z, 8000 * (tries + 1))); continue; }
@@ -181,6 +181,88 @@ async function aiFixTranscript(src, scriptText, onProg, e = ep) {
   await Promise.all(pool);
   return { changes: changes.sort((x, y) => x.i - y.i), skipped };
 }
+/* AIで行を区切り直す: 意味のまとまりごとに短い行にして、行ごとに時刻を付ける。文字は変えない(変わっていたら採らない) */
+const SEG_SYS = `あなたは日本語のポッドキャスト「COTEN RADIO」の字幕を、読みやすい行に区切り直す。
+
+ルール
+1. 文字は1文字も変えない。足さない。消さない。句読点も足さない。変えてよいのは改行の位置だけ。
+2. 意味のまとまりで改行する。1行は、ひと息で読める長さにする(目安は12〜28文字。長くても36文字)。
+3. 改行する場所: 文の終わり(〜です、〜ます、〜ですね、〜んですよ、〜だよね など)。話し手が変わる所。相づち(はい、うん、なるほど、へえー など)の前後。「〜けど」「〜ので」「〜から」「〜って」「〜で」のあと。
+4. 単語、固有名詞、数字と単位の途中では切らない。助詞や語尾だけを次の行の頭に残さない。
+5. 入力の行の切れ目は、機械が時間で切っただけのものなので、従わなくてよい。前後の行をつなげてから区切り直す。
+
+出力
+区切り直した本文だけを、1行ずつ出す。行番号、説明、記号は付けない。`;
+const stripWS = t => String(t || "").replace(/\s+/g, "");
+const SEG_PUNCT = "、。，．,.!?！？";
+// AIの行を、もとの本文と1文字ずつ照らす。足された句読点・消された句読点は許す。ほかに違いがあれば null(採らない)
+function alignLines(inp, cand) {
+  const I = [...stripWS(inp)]; let p = 0; const out = [];
+  for (const l of cand) {
+    let keep = ""; const a = p;
+    for (const c of l) {
+      if (/\s/.test(c)) { keep += c; continue; }
+      while (p < I.length && I[p] !== c && SEG_PUNCT.includes(I[p])) p++;
+      if (p < I.length && I[p] === c) { keep += c; p++; }
+      else if (SEG_PUNCT.includes(c)) continue;
+      else return null;
+    }
+    keep = keep.trim(); if (stripWS(keep)) out.push({ t: keep, a, b: p });
+  }
+  while (p < I.length && SEG_PUNCT.includes(I[p])) p++;
+  return p === I.length && out.length ? out : null;
+}
+// 行ごとの時刻: もとの行の中を文字数で按分する(単語ごとの時刻があれば、それを使う)
+function retime(part, lines) {
+  const pos = [];
+  for (const x of part) {
+    const W = Array.isArray(x.w) && x.w.length && stripWS(x.w.map(w => w[2]).join("")) === stripWS(x.t) ? x.w.map(w => [w[0], w[1], stripWS(w[2])]) : [[x.s, x.e, stripWS(x.t)]];
+    for (const [ws, we, wt] of W) { const C = [...wt], L = C.length || 1; C.forEach((_, k) => pos.push([ws + (we - ws) * k / L, ws + (we - ws) * (k + 1) / L])); }
+  }
+  const r2 = v => Math.round(v * 100) / 100;
+  return lines.filter(l => l.b > l.a && pos[l.a] && pos[l.b - 1]).map(l => ({ s: r2(pos[l.a][0]), e: r2(pos[l.b - 1][1]), t: l.t }));
+}
+async function aiSegTranscript(src, onProg) {
+  const key = aiKey(); if (!key) throw new Error("先に「設定」でAnthropicのキーを入れて");
+  const good = t => /[。？?！!]$/.test(t) || SEG_END.test(t), batches = [];
+  for (let i = 0; i < src.length;) { // 1回に送るのは1400字ぐらい。なるべく文の終わりで区切って送る
+    let j = i, n = 0; while (j < src.length && n < 1400) { n += src[j].t.length; j++; }
+    let k = j; while (k < src.length && k - j < 12 && !good(src[k - 1].t)) k++;
+    if (k >= src.length || good(src[k - 1].t)) j = k;
+    batches.push([i, j]); i = j;
+  }
+  const res = new Array(batches.length); let failed = 0, done = 0, next = 0;
+  const one = async bi => {
+    const [i, j] = batches[bi], part = src.slice(i, j), inp = part.map(x => x.t).join("\n"); let lines = null;
+    for (let tr = 0; tr < 2 && !lines; tr++) {
+      const txt = await aiCall(key, "", inp, SEG_SYS, tr ? "さっきの出力は、文字が変わっていた。文字は1文字も変えず、改行の位置だけを変えて、もう一度出して。\n\n" : "次の字幕を区切り直して。\n\n");
+      lines = alignLines(inp, txt.split("\n").map(x => x.trim()).filter(Boolean));
+    }
+    const out = lines ? retime(part, lines) : null;
+    if (out && out.length) res[bi] = out; else { res[bi] = part.map(x => ({ s: x.s, e: x.e, t: x.t })); failed += j - i; } // 採れなかった所は、もとの行のまま
+    done += j - i; onProg(done, src.length);
+  };
+  onProg(0, src.length);
+  await Promise.all(Array.from({ length: Math.min(3, batches.length) }, async () => { while (next < batches.length) await one(next++); }));
+  return { segs: res.flat(), failed };
+}
+// 区切り直した行を保存する(最初の1回は、元の字幕を txOrig に控える)
+async function applyTxSeg(id, list, failed, eHint) {
+  const e = episodes.find(x => x.id === id) || (ep && ep.id === id ? ep : null) || eHint; if (!e) throw new Error("エピソードが見つからない");
+  if (!e.txFixed) { const raw = await rawSegs(id, "transcript"); if (raw.length) await writeSegs(id, "txOrig", raw); }
+  await writeSegs(id, "transcript", list);
+  await updateDoc(doc(db, "episodes", id), { txFixed: true, txSeg: true, txSegAt: Date.now(), txSegFail: failed || 0, chunks: Math.ceil(list.length / 150) });
+  if (ep && ep.id === id) { ep = { ...ep, txFixed: true, txSeg: true, txSegFail: failed || 0 }; showSegs(id, list); }
+}
+// 開いている回の字幕を新しい行に入れ替える。コメントを書いている最中は、書き終わってから入れ替える
+let segLater = null;
+function showSegs(id, list) {
+  if (!ep || ep.id !== id) return;
+  if (cmt) { segLater = { id, list }; return; }
+  segLater = null; segs = list.map(x => ({ ...x, t: fixText(x.t) })); fbPlaceKey = "";
+  if (!$("#selPanel").hidden) { rangePick = null; $("#selPanel").hidden = true; selInfo = null; }
+  if (view.name === "ep" && !(tab === "tx" && document.getSelection()?.toString())) renderEp();
+}
 async function writeSegs(epId, col, list) {
   const CH = 150, old = await getDocs(collection(db, "episodes", epId, col)); let b = writeBatch(db);
   old.forEach(d => b.delete(d.ref));
@@ -204,8 +286,8 @@ async function aiApply(changes) { return applyTxFix(ep.id, changes); }
 async function revertTx(id) {
   const orig = await rawSegs(id, "txOrig"); if (!orig.length) throw new Error("元の字幕の控えがない");
   await writeSegs(id, "transcript", orig);
-  await updateDoc(doc(db, "episodes", id), { txFixed: false, txNoAuto: true, chunks: Math.ceil(orig.length / 150) }); // 戻したものは、もう自動では直さない
-  if (ep && ep.id === id) { ep = { ...ep, txFixed: false }; segs = fixTx(orig); }
+  await updateDoc(doc(db, "episodes", id), { txFixed: false, txSeg: false, txNoAuto: true, chunks: Math.ceil(orig.length / 150) }); // 戻したものは、もう自動では直さない
+  if (ep && ep.id === id) { ep = { ...ep, txFixed: false, txSeg: false }; segs = fixTx(orig); fbPlaceKey = ""; }
 }
 async function aiRevert() { return revertTx(ep.id); }
 // 台本を自分で探す。台本のGoogleドキュメントは、ドライブの「01_本編」「03_特別編」などに「20260914_ピーター・ティールラジオ台本」のような名前(収録日_題)で置かれている
@@ -274,26 +356,34 @@ const seriesScript = sr => { const o = episodes.find(x => x.series === sr && x.s
 function aiNote(t) { const el = $("#aiNote"); el.textContent = t; el.hidden = !t; }
 function queueAutoFix(id, eHint) {
   if (!aiKey() || aiBusy.has(id) || !navigator.onLine) return;
-  const e0 = episodes.find(x => x.id === id) || eHint; if (!e0 || e0.txFixed || e0.txNoAuto) return;
+  const e0 = episodes.find(x => x.id === id) || eHint; if (!e0 || e0.txNoAuto || (e0.txFixed && e0.txSeg)) return;
   aiBusy.add(id); aiQn++; aiHalt = "";
   aiQ = aiQ.then(async () => {
     const e = episodes.find(x => x.id === id) || eHint;
     try {
-      if (aiHalt || !e || e.txFixed || e.txNoAuto) return;
+      if (aiHalt || !e || e.txNoAuto || (e.txFixed && e.txSeg)) return;
       if (e.txFixing && Date.now() - e.txFixing < 10 * 60 * 1000 && e.txFixingBy !== deviceId) return; // ほかの端末が直している最中
       await updateDoc(doc(db, "episodes", id), { txFixing: Date.now(), txFixingBy: deviceId });
-      const raw = await rawSegs(id, "transcript"); if (!raw.length) return;
-      for (let k = 0; k < 30 && !driveToken; k++) await new Promise(z => setTimeout(z, 500)); // 台本を読むにはドライブにつながっている必要がある。開いた直後は、音源の読み込みでつながるのを少し待つ
-      let script = ""; try { script = (await scriptTextFor(e, true)).text; } catch (x) {}
-      const label = `${e.series || ""} ${e.no || ""}`.trim();
-      const r = await aiFixTranscript(fixTx(raw), script, (a, n) => aiNote(`AIが字幕を直している(${aiQd + 1}/${aiQn}本目) ${label} ${Math.round(a / Math.max(1, n) * 100)}%`), e);
-      await applyTxFix(id, r.changes, e);
-      await updateDoc(doc(db, "episodes", id), { txFixN: r.changes.length, txFixing: 0 }).catch(() => {});
-      if (ep && ep.id === id && view.name === "ep" && !(tab === "tx" && document.getSelection()?.toString())) renderEp();
+      const label = `${e.series || ""} ${e.no || ""}`.trim(), pct = (a, n) => Math.round(a / Math.max(1, n) * 100);
+      if (!e.txFixed) { // 1) 言葉の聞き間違いを直す
+        const raw = await rawSegs(id, "transcript"); if (!raw.length) return;
+        for (let k = 0; k < 30 && !driveToken; k++) await new Promise(z => setTimeout(z, 500)); // 台本を読むにはドライブにつながっている必要がある。開いた直後は、音源の読み込みでつながるのを少し待つ
+        let script = ""; try { script = (await scriptTextFor(e, true)).text; } catch (x) {}
+        const r = await aiFixTranscript(fixTx(raw), script, (a, n) => aiNote(`AIが字幕を直している(${aiQd + 1}/${aiQn}本目) ${label} ${pct(a, n)}%`), e);
+        await applyTxFix(id, r.changes, e);
+        await updateDoc(doc(db, "episodes", id), { txFixN: r.changes.length, txFixing: Date.now() }).catch(() => {});
+      }
+      { // 2) 行を、意味の切れ目で区切り直す
+        const cur = await rawSegs(id, "transcript"); if (!cur.length) return;
+        const g = await aiSegTranscript(cur, (a, n) => aiNote(`AIが字幕の行を区切り直している(${aiQd + 1}/${aiQn}本目) ${label} ${pct(a, n)}%`));
+        await applyTxSeg(id, g.segs, g.failed, { ...e, txFixed: true });
+      }
+      await updateDoc(doc(db, "episodes", id), { txFixing: 0 }).catch(() => {});
+      if (ep && ep.id === id && view.name === "ep" && !cmt && !(tab === "tx" && document.getSelection()?.toString())) renderEp();
     } catch (x) { aiHalt = x.message || String(x); updateDoc(doc(db, "episodes", id), { txFixing: 0 }).catch(() => {}); }
     finally {
       aiBusy.delete(id); aiQd++;
-      if (aiQd >= aiQn) { const n = aiQn; aiQn = aiQd = 0; if (aiHalt) { aiNote("AIの字幕直しが止まった: " + aiHalt); setTimeout(() => { if (!aiQn) aiNote(""); }, 12000); } else { aiNote(""); toast(`AIが字幕を直した(${n}本)`); } }
+      if (aiQd >= aiQn) { const n = aiQn; aiQn = aiQd = 0; if (aiHalt) { aiNote("AIの字幕直しが止まった: " + aiHalt); setTimeout(() => { if (!aiQn) aiNote(""); }, 12000); } else { aiNote(""); toast(`AIが字幕を直して、行を区切り直した(${n}本)`); } }
     }
   });
 }
@@ -341,8 +431,9 @@ function aiPanel() {
     ${hasKey ? "" : '<p class="sub" style="color:var(--red);font-weight:700">先に、右上の「設定」→「AIで字幕を直すためのキー」に、Anthropicのキーを入れて。</p>'}
     <label style="margin-top:8px">台本 <span class="hint">ドライブから自動で探す。違っていたら、正しい台本のリンクに貼り替える</span><input id="aiScript" placeholder="https://docs.google.com/document/d/…" value="${esc(sc)}"></label>
     <p class="meta" id="aiScNote" style="margin:4px 0 0">${scNoteHtml()}</p>
-    <div class="row" style="margin-top:10px"><button type="button" class="pri" id="aiGo" ${hasKey && !st.busy ? "" : "disabled"}>この回の字幕を直す</button>${ep.txFixed ? '<button type="button" class="sm" id="aiUndo">AIで直す前の字幕に戻す</button>' : ""}<button type="button" class="ghost" id="aiClose">閉じる</button></div>
-    <p class="meta" id="aiMsg">${esc(st.msg)}</p></div>`;
+    <div class="row" style="margin-top:10px"><button type="button" class="pri" id="aiGo" ${hasKey && !st.busy ? "" : "disabled"}>この回の字幕を直す</button><button type="button" class="sm" id="aiSegBtn" ${hasKey && !st.busy ? "" : "disabled"}>行を区切り直す</button>${ep.txFixed ? '<button type="button" class="sm" id="aiUndo">AIで直す前の字幕に戻す</button>' : ""}<button type="button" class="ghost" id="aiClose">閉じる</button></div>
+    <p class="meta" id="aiMsg">${esc(st.msg)}</p>
+    <p class="meta">行の区切り: ${ep.txSeg ? "AIが意味の切れ目で区切り直した ✓" + (ep.txSegFail ? `(${ep.txSegFail}行ぶんは区切り直せず、もとの行のまま)` : "") : "まだ(この回を開いておくと、裏で自動で区切り直す)"}</p></div>`;
 }
 function bindAi() {
   const msg = t => { aiState.msg = t; const m = $("#aiMsg"); if (m) m.textContent = t; };
@@ -365,6 +456,11 @@ function bindAi() {
       const r = await aiFixTranscript(segs, script, (a, n) => msg(`AIが読んでいる… ${a}/${n}行`));
       aiState = { busy: false, msg: "", changes: r.changes.sort((x, y) => x.i - y.i), skipped: r.skipped }; renderEp();
     } catch (x) { aiState.busy = false; msg(x.message || String(x)); const g = $("#aiGo"); if (g) g.disabled = false; }
+  });
+  on("#aiSegBtn", async () => {
+    const id = ep.id, e0 = ep; aiState.busy = true; $("#aiSegBtn").disabled = true;
+    try { const cur = e0.txFixed ? await rawSegs(id, "transcript") : fixTx(await rawSegs(id, "transcript")); const g = await aiSegTranscript(cur, (a, n) => msg(`AIが行を区切り直している… ${a}/${n}行`)); aiState.busy = false; aiState.msg = g.failed ? `区切り直した(${g.failed}行ぶんは、もとの行のまま)` : "区切り直した"; await applyTxSeg(id, g.segs, g.failed, e0); if (ep && ep.id === id) renderEp(); }
+    catch (x) { aiState.busy = false; msg(x.message || String(x)); const g = $("#aiSegBtn"); if (g) g.disabled = false; }
   });
   on("#aiSave", async () => { const b = $("#aiSave"); b.disabled = true; msg("保存中…"); try { const n = aiState.changes.length; await aiApply(aiState.changes); aiOpen = false; aiState = { busy: false, msg: "", changes: null, skipped: 0 }; renderEp(); toast(`字幕を${n}か所直した`); } catch (x) { b.disabled = false; msg("保存できなかった: " + (x.message || x)); } });
   on("#aiUndo", async () => { msg("戻している…"); try { await aiRevert(); aiState.msg = "AIで直す前の字幕に戻した"; renderEp(); } catch (x) { msg(x.message || String(x)); } });
@@ -697,7 +793,7 @@ async function openEpisode(id) {
   if (!ep) { const d = await getDoc(doc(db, "episodes", id)).catch(() => null); ep = d && d.exists() ? { id, ...d.data() } : { id }; }
   $("#app").innerHTML = `<p class="empty">開いている…</p>`;
   segs = ep.chunks ? await loadTranscript(id).catch(() => []) : [];
-  if (ep.chunks && !ep.txFixed) queueAutoFix(id, ep); // まだ直していない字幕は、開いたときに裏で直す
+  if (ep.chunks && (!ep.txFixed || !ep.txSeg)) queueAutoFix(id, ep); // まだ直していない・区切り直していない字幕は、開いたときに裏で直す
   unsubItems = onSnapshot(collection(db, "episodes", id, "items"), s => { items = s.docs.map(d => ({ id: d.id, ...d.data() })).sort((a, b) => (a.start || 0) - (b.start || 0)); calcCuts(); renderEp(true); afterItems(); });
   $("#player").hidden = false;
   loadAudio();
@@ -716,7 +812,7 @@ function syncCounts() { // 一覧に状態を出すために、指示の数な�
 }
 function epHeader() {
   const e = episodes.find(x => x.id === ep.id) || ep; ep = e; revSegs = revSegs && revFor === ep.id ? revSegs : null; revFor = ep.id;
-  const TABS = [["tx", "文字起こし", "文字"], ["fb", "橋本・AIの指摘", "指摘"], ["mine", "自分の指示", "指示"], ["bulk", "まとめて削除", "一括"], ["rev", "修正版チェック", "修正版"], ["out", "Backlogに投稿", "投稿"]];
+  const TABS = [["tx", "文字起こし", "文字"], ["fb", "橋本・AIの指摘", "指摘"], ["mine", "自分の指示", "指示"], ["rev", "修正版チェック", "修正版"], ["out", "Backlogに投稿", "投稿"]];
   const cnt = k => k === "fb" ? fbThreads().filter(t => !t.head.decision).length : k === "mine" ? items.filter(i => i.kind === "mine").length : 0;
   const nx = nextEpOf(e);
   return `<div class="ephead"><a class="back" href="#" aria-label="一覧へ戻る">‹</a><div class="eptitle"><h1>${esc(e.no || "")} ${esc(e.title || "")}</h1><div class="meta">${esc(e.series || "")}${e.ver ? `　第${e.ver}版` : ""}${e.backlogKey ? `　<a target="_blank" rel="noopener" href="https://coten.backlog.com/view/${esc(e.backlogKey)}">Backlog</a>` : ""}</div></div>${nx ? `<a class="nextep" href="#ep-${esc(nx.id)}">次の回 ›</a>` : ""}</div>
@@ -844,10 +940,10 @@ audio.onloadedmetadata = () => {
 };
 audio.onended = () => { notePos(true); const n = ep && audioEp === ep.id ? nextEpOf(ep) : null; if (n) toast(`聞き終わった。次は ${n.no || ""} ${String(n.title || "").slice(0, 14)}`, () => { autoPlayNext = n.id; location.hash = "ep-" + n.id; }, "次の回へ", 20000); };
 audio.onplay = () => { pPlay.textContent = "❚❚"; pPlay.setAttribute("aria-label", "止める"); document.body.classList.add("playing"); if ("mediaSession" in navigator) navigator.mediaSession.playbackState = "playing"; };
-audio.onpause = () => { notePos(true); pPlay.textContent = "▶"; pPlay.setAttribute("aria-label", "再生"); document.body.classList.remove("playing"); if ("mediaSession" in navigator) navigator.mediaSession.playbackState = "paused"; };
+audio.onpause = () => { if (pv) endPv(false); notePos(true); pPlay.textContent = "▶"; pPlay.setAttribute("aria-label", "再生"); document.body.classList.remove("playing"); if ("mediaSession" in navigator) navigator.mediaSession.playbackState = "paused"; };
 audio.ontimeupdate = () => {
   const t = audio.currentTime, d = audio.duration || 0;
-  notePos(false); cutSkip();
+  notePos(false); cutSkip(); if (pv && t >= pv.stopAt) endPv(true);
   $("#pCur").textContent = fmt(t); $("#pDur").textContent = fmt(d);
   if (d) { $("#pSeek").value = Math.round(t / d * 1000); $("#pSeek").style.setProperty("--p", (t / d * 100) + "%"); }
   if (tab === "tx" && segs.length) {
@@ -918,7 +1014,7 @@ function drawComment(scroll) {
     const row = document.querySelector(`.seg[data-i="${c.i}"]`); if (row) { row.classList.add("sel"); if (scroll) row.scrollIntoView({ block: "center" }); }
   } else { $("#cmtTime").textContent = fmt(c.t); $("#cmtQ").textContent = "(字幕がないので、この時刻に付ける)"; }
 }
-function closeComment() { cmt = null; $("#cmtPanel").hidden = true; $("#cmtText").blur(); document.querySelector(".seg.sel")?.classList.remove("sel"); }
+function closeComment() { cmt = null; $("#cmtPanel").hidden = true; $("#cmtText").blur(); document.querySelector(".seg.sel")?.classList.remove("sel"); if (segLater) { const w = segLater; setTimeout(() => showSegs(w.id, w.list), 0); } }
 async function saveComment() {
   const c = cmt, text = $("#cmtText").value.trim(); if (!c) return; if (!text) { $("#cmtText").focus(); return; }
   let d;
@@ -993,7 +1089,7 @@ function fbPlace() {
           const part = cand.map(i => { const [n2, p] = lcs(q, nz(i).s); return [i, p, n2]; }).filter(x => x[2] >= need || x[2] >= 12);
           if (part.length) { const top = part.slice().sort((x, y) => y[2] - x[2] || Math.abs(x[0] - ti) - Math.abs(y[0] - ti))[0]; hits = part.filter(x => Math.abs(x[0] - top[0]) <= 2); }
         }
-        hits.forEach(([i, p, n2]) => { const L = nz(i); if (!hl.has(i)) hl.set(i, []); hl.get(i).push([L.ix[p], L.ix[p + n2 - 1] + 1, bit]); });
+        hits.forEach(([i, p, n2]) => { const L = nz(i); if (!hl.has(i)) hl.set(i, []); hl.get(i).push([L.ix[p], L.ix[p + n2 - 1] + 1, bit, t.head.id]); });
         if (hits.length) li = Math.max(...hits.map(h => h[0]));
       }
       if (n === 0) line = li;
@@ -1009,7 +1105,7 @@ const TIME_HEAD = /^\s*[・\-*]?\s*\d{1,2}[:：]\d{2}(?:[:：]\d{2})?(?:\s*[〜~
 function fbNoteHtml(t) {
   const h = t.head, judge = h.judge || t.kids.some(k => k.judge);
   const part = f => `<div class="fbp who-${f.kind}"><div class="fbh"><span class="tag who-${f.kind}">${WHO[f.kind] || "他"}</span><button type="button" class="fbtime" data-fbseek="${f.start || 0}" aria-label="${fmt(f.start)}の少し前から再生">${fmt(f.start)}${(f.end || 0) - (f.start || 0) > 3.5 ? "〜" + fmt(f.end) : ""}</button></div><div class="fbt">${esc(String(f.body || f.instruction || "").replace(TIME_HEAD, "").trim())}</div></div>`;
-  return `<div class="fbn${fbOpen.has(h.id) ? " open" : ""}${h.decision ? " d-" + h.decision : ""}" data-fb="${esc(h.id)}">${[h, ...t.kids].map(part).join("")}<div class="fbs">${judge && !h.decision ? '<span class="tag warn">判断が要る</span>' : ""}${h.decision ? `<span class="tag ${h.decision === "採用" ? "ok" : h.decision === "保留" ? "org" : ""}">${h.decision}</span>${h.reply ? `<span class="fbr">${esc(h.reply)}</span>` : ""}` : '<span class="fbmore">押すと、採用・不採用を選べる</span>'}</div><div class="fbdec">${["採用", "不採用", "保留"].map(d => `<button type="button" class="sm${h.decision === d ? " on" : ""}" data-fbdec="${d}">${d}</button>`).join("")}<button type="button" class="sm ghost" data-fbgo>一言を足す</button></div></div>`;
+  return `<div class="fbn${fbOpen.has(h.id) ? " open" : ""}${h.decision ? " d-" + h.decision : ""}" data-fb="${esc(h.id)}">${[h, ...t.kids].map(part).join("")}<div class="fbs">${judge && !h.decision ? '<span class="tag warn">判断が要る</span>' : ""}${h.decision ? `<span class="tag ${h.decision === "採用" ? "ok" : h.decision === "保留" ? "org" : ""}">${h.decision}</span>${h.reply ? `<span class="fbr">${esc(h.reply)}</span>` : ""}` : '<span class="fbmore">判断する</span>'}</div><div class="fbdec">${["採用", "不採用", "保留"].map(d => `<button type="button" class="sm${h.decision === d ? " on" : ""}" data-fbdec="${d}">${d}</button>`).join("")}<button type="button" class="sm ghost" data-fbgo>一言を足す</button></div></div>`;
 }
 function txListHtml() {
   const P = fbPlace();
@@ -1017,16 +1113,16 @@ function txListHtml() {
   return segs.map((s, i) => {
     const ms = marksFor(i), txt = String(s.t || ""), fl = new Uint8Array(txt.length);
     const put = (a, b, bit) => { for (let k = Math.max(0, a); k < Math.min(txt.length, b); k++) fl[k] |= bit; };
-    ms.forEach(m => { const p = m.quote ? txt.indexOf(m.quote) : -1; if (p >= 0) put(p, p + m.quote.length, m.type === "コメント" ? 2 : 1); });
-    (P.hl.get(i) || []).forEach(([a, b, bit]) => put(a, b, bit));
+    ms.forEach(m => { const bit = m.type === "コメント" ? 2 : m.type === "フィラー" ? 128 : 1, p = m.quote ? txt.indexOf(m.quote) : -1; if (p >= 0) put(p, p + m.quote.length, bit); else if (bit !== 2 && m.start <= s.s + 0.05 && m.end >= s.e - 0.05) put(0, txt.length, bit); }); // 行をまるごと含む範囲の指示は、行全体に印
+    (P.hl.get(i) || []).forEach(([a, b, bit, id]) => put(a, b, P.T.get(id)?.head.decision === "不採用" ? 64 : bit)); // 不採用にした指摘の印は沈める
     if (qre) { qre.lastIndex = 0; let m; while ((m = qre.exec(txt))) { if (!m[0]) { qre.lastIndex++; continue; } put(m.index, m.index + m[0].length, 32); } }
     let x = "";
     for (let a = 0; a < txt.length;) {
       let b = a + 1; while (b < txt.length && fl[b] === fl[a]) b++;
       const m = fl[a]; let h = esc(txt.slice(a, b));
       if (m & 32) h = `<span class="hit">${h}</span>`;
-      if (m & 4) h = `<span class="hq who-hashimoto">${h}</span>`; else if (m & 8) h = `<span class="hq who-ai">${h}</span>`; else if (m & 16) h = `<span class="hq">${h}</span>`;
-      if (m & 1) h = `<mark>${h}</mark>`; else if (m & 2) h = `<mark class="c">${h}</mark>`;
+      if (m & 4) h = `<span class="hq who-hashimoto">${h}</span>`; else if (m & 8) h = `<span class="hq who-ai">${h}</span>`; else if (m & 16) h = `<span class="hq">${h}</span>`; else if (m & 64) h = `<span class="hq off">${h}</span>`;
+      if (m & 1) h = `<mark>${h}</mark>`; else if (m & 128) h = `<mark class="f">${h}</mark>`; else if (m & 2) h = `<mark class="c">${h}</mark>`;
       x += h; a = b;
     }
     const nx = segs[i + 1] ? segs[i + 1].s : Infinity;
@@ -1047,12 +1143,23 @@ function fbGo(d) {
   drawFbNav();
 }
 function drawFbNav() { const l = $("#fbNl"); if (!l) return; const n = fbPlace().flat.length; l.textContent = fbCur >= 0 && fbCur < n ? `指摘 ${fbCur + 1}/${n}` : `指摘 ${n}件`; }
-// 行を対象にして、指示のパネルを開く(その行に入れてある指示も出す)
+// 行(または何行かの範囲)を対象にして、指示のパネルを開く(そこに入れてある指示も出す)
+let rangePick = null; // 範囲の終わりの行を待っている: { anchor, act }
+const clearSel = () => document.querySelectorAll(".seg.sel").forEach(x => x.classList.remove("sel"));
+// 終わりの行を選んでいる間は、パネルを案内だけの細い帯にする(字幕が隠れないように)
+function selHint(t) { $("#selHintT").textContent = t || ""; $("#selHint").hidden = !t; $("#selPanel").classList.toggle("picking", !!rangePick); }
+function openRange(a, b) {
+  if (a > b) [a, b] = [b, a]; const A = segs[a], B = segs[b]; if (!A || !B) return;
+  clearSel(); for (let k = a; k <= b; k++) document.querySelector(`.seg[data-i="${k}"]`)?.classList.add("sel");
+  const q = segs.slice(a, b + 1).map(x => x.t).join(" ").slice(0, 200);
+  selInfo = { start: A.s, end: B.e, quote: q, i1: a, i2: b, line: true };
+  $("#selQ").innerHTML = a === b ? `<b>${fmt(A.s)}〜${fmt(A.e)}</b> 「${esc(q)}」` : `<b>${fmt(A.s)}〜${fmt(B.e)}</b> ${b - a + 1}行 「${esc(A.t.slice(0, 16))}」から「${esc(B.t.slice(-16))}」まで`;
+  drawSelExisting(); $("#selRange").hidden = false; $("#selPanel").hidden = false; selHint("");
+}
 function openLine(i) {
-  const sg = segs[i]; if (!sg) return;
-  document.querySelector(".seg.sel")?.classList.remove("sel"); document.querySelector(`.seg[data-i="${i}"]`)?.classList.add("sel");
-  selInfo = { start: sg.s, end: sg.e, quote: sg.t.slice(0, 200), i1: i, i2: i, line: true };
-  $("#selQ").innerHTML = `<b>${fmt(sg.s)}〜${fmt(sg.e)}</b> 「${esc(selInfo.quote)}」`; drawSelExisting(); $("#selPanel").hidden = false;
+  if (!segs[i]) return;
+  if (rangePick && selInfo) { const rp = rangePick; rangePick = null; openRange(rp.anchor, i); selInfo.picked = true; if (rp.act) doAct(rp.act); return; }
+  rangePick = null; openRange(i, i);
 }
 function drawTxList() {
   const box = $("#tx"); if (!box) return;
@@ -1067,11 +1174,11 @@ function drawTxList() {
   box.querySelectorAll("[data-seek]").forEach(el => el.onclick = () => { seek(+el.dataset.seek); audio.play().catch(() => {}); });
   const open = el => { if (document.getSelection()?.toString() || cmt) return; openLine(+el.closest(".seg").dataset.i); };
   // iPhoneなど指で使う端末: 行を押すと、その行全体を対象にする
-  if (COARSE) box.querySelectorAll(".seg .x").forEach(el => el.onclick = () => open(el));
+  box.querySelectorAll(".seg .x").forEach(el => el.onclick = () => { if (COARSE || rangePick) open(el); });
   // 印やコメントの付いた所は、押すとその指示を直せる
   box.querySelectorAll(".seg mark, .seg .cnote").forEach(el => el.onclick = ev => { ev.stopPropagation(); open(el); });
   if (cmt && cmt.i >= 0) document.querySelector(`.seg[data-i="${cmt.i}"]`)?.classList.add("sel");
-  else if (selInfo && selInfo.line && !$("#selPanel").hidden) document.querySelector(`.seg[data-i="${selInfo.i1}"]`)?.classList.add("sel");
+  else if (selInfo && selInfo.line && !$("#selPanel").hidden) for (let k = selInfo.i1; k <= selInfo.i2; k++) document.querySelector(`.seg[data-i="${k}"]`)?.classList.add("sel");
   curSeg = -1;
 }
 function drawTxCount() { const n = $("#txQn"); if (!n) return; n.textContent = txQ ? (txHits.length ? `${txHit + 1}/${txHits.length}` : "見つからない") : ""; $("#txQp").hidden = $("#txQx").hidden = !txHits.length; }
@@ -1092,15 +1199,14 @@ function renderTx() {
   calcHits();
   b.innerHTML = (aiOpen ? aiPanel() : "") + `<div class="txbar">
     <div class="txsearch"><input id="txQ" type="search" enterkeyhint="search" autocomplete="off" placeholder="字幕の中を検索" value="${esc(txQ)}"><span class="meta" id="txQn"></span><button type="button" class="sm" id="txQp" aria-label="前の場所へ">‹</button><button type="button" class="sm" id="txQx" aria-label="次の場所へ">›</button></div>
-    <div class="txtools">${fbPlace().flat.length ? `<span class="fbnav"><button type="button" class="sm" id="fbPrev" aria-label="前の指摘へ">‹</button><span class="fbnl" id="fbNl"></span><button type="button" class="sm" id="fbNext" aria-label="次の指摘へ">›</button></span>` : ""}<button type="button" class="sm${cutPrev ? " on" : ""}" id="cutPrevBtn">${cutPrev ? "カット後を試聴中" : "カット後を試聴"}</button>${aiOpen ? "" : `<button type="button" class="sm" id="aiOpenBtn">${ep.txFixed ? "AIで直し済み ✓" : "AIで字幕を直す"}</button>`}<label class="follow"><input type="checkbox" id="follow" ${followOn ? "checked" : ""}> 再生に合わせて動かす</label></div>
-    <span class="meta">${COARSE ? "行を押すと指示を作れる(長押しで一部だけ選べる)。印の付いた行を押すと、入れた指示を直せる。時刻を押すとそこから再生。橋本さん・AIの指摘は、その発言の下に出る。" : "文字を選ぶと、カット・差し替えの指示を作れる。印の付いた所を押すと、入れた指示を直せる。時刻を押すとそこから再生。橋本さん・AIの指摘は、その発言の下に出る。"}</span></div>
+    <div class="txtools">${fbPlace().flat.length ? `<span class="fbnav"><button type="button" class="sm" id="fbPrev" aria-label="前の指摘へ">‹</button><span class="fbnl" id="fbNl"></span><button type="button" class="sm" id="fbNext" aria-label="次の指摘へ">›</button></span>` : ""}<label class="follow"><input type="checkbox" id="follow" ${followOn ? "checked" : ""}> 再生に合わせて動かす</label></div>
+    <details class="txhelp"><summary>使い方・字幕の直し</summary>${aiOpen ? "" : `<button type="button" class="sm" id="aiOpenBtn">${ep.txFixed ? "AIで直し済み ✓" : "AIで字幕を直す"}</button>`}<p class="meta">${COARSE ? "行を押すと、その行への指示を作れる。何行かまとめたいときは「範囲を広げる」。長押しで一部の言葉だけ選べる。印の付いた行を押すと、入れた指示を直せる。時刻を押すとそこから再生。橋本さん・AIの指摘は、その発言の下に出る。" : "文字を選ぶと、カット・差し替えの指示を作れる。印の付いた所を押すと、入れた指示を直せる。時刻を押すとそこから再生。橋本さん・AIの指摘は、その発言の下に出る。"}</p></details></div>
   <div class="tx" id="tx"></div>`;
   drawTxList(); drawTxCount(); drawFbNav();
   { const p = $("#fbPrev"), n = $("#fbNext"); if (p) p.onclick = () => fbGo(-1); if (n) n.onclick = () => fbGo(1); }
   $("#follow").onchange = e => { followOn = e.target.checked; };
   const ao = $("#aiOpenBtn"); if (ao) ao.onclick = () => { aiOpen = true; renderEp(); scrollTo(0, 0); };
   if (aiOpen) bindAi();
-  $("#cutPrevBtn").onclick = () => setCutPrev(!cutPrev);
   const q = $("#txQ"); let qt = null;
   q.oninput = () => { clearTimeout(qt); qt = setTimeout(() => setTxQ(q.value), 220); };
   q.onkeydown = e => { if (e.key === "Enter") { e.preventDefault(); clearTimeout(qt); if (q.value.trim() !== txQ) setTxQ(q.value); else txGo(e.shiftKey ? -1 : 1); } };
@@ -1133,33 +1239,41 @@ function readSelection() {
   let i1 = +a.dataset.i, i2 = +f.dataset.i, o1 = offIn(a, sel.anchorNode, sel.anchorOffset), o2 = offIn(f, sel.focusNode, sel.focusOffset);
   if (i1 > i2 || (i1 === i2 && o1 > o2)) [i1, i2, o1, o2] = [i2, i1, o2, o1];
   const at = (i, off) => { const s = segs[i]; const L = Math.max(1, s.t.length); if (s.w && s.w.length) { let c = 0; for (const w of s.w) { c += String(w[2]).length; if (c >= off) return w[0]; } } return s.s + (s.e - s.s) * Math.min(1, off / L); };
-  return { start: at(i1, o1), end: Math.max(at(i2, o2), at(i1, o1) + 0.5), quote: txt.slice(0, 200), i1, i2 };
+  return { start: at(i1, o1), end: Math.max(at(i2, o2), at(i1, o1) + 0.5), quote: txt.slice(0, 200), i1, i2, after: String(segs[i2].t || "").slice(o2) };
 }
 function onSel() {
   const s = readSelection(); const p = $("#selPanel");
-  if (!s) return; selInfo = s;
+  if (!s) return; selInfo = s; rangePick = null; clearSel(); selHint(""); $("#selRange").hidden = true;
   $("#selQ").innerHTML = `<b>${fmt(s.start)}〜${fmt(s.end)}</b> 「${esc(s.quote)}」`;
   drawSelExisting(); p.hidden = false;
 }
 document.addEventListener("mouseup", () => setTimeout(onSel, 10));
 document.addEventListener("touchend", () => setTimeout(onSel, 250));
 document.addEventListener("selectionchange", () => { clearTimeout(window.__selT); window.__selT = setTimeout(onSel, 600); });
-$("#selPanel").querySelectorAll("[data-act]").forEach(b => b.onclick = async () => {
-  const act = b.dataset.act; const p = $("#selPanel");
-  document.querySelector(".seg.sel")?.classList.remove("sel");
-  if (act === "閉じる" || !selInfo) { p.hidden = true; document.getSelection()?.removeAllRanges(); selInfo = null; return; }
+async function doAct(act) {
+  const p = $("#selPanel"), shut = () => { rangePick = null; selHint(""); clearSel(); p.hidden = true; document.getSelection()?.removeAllRanges(); selInfo = null; };
+  if (act === "閉じる" || !selInfo) { shut(); return; }
+  const s = selInfo;
+  // 途中カットは「ここから、ここまで」。行を1つ押しただけのときは、終わりの行を聞く
+  if (act === "途中カット" && s.line && s.i1 === s.i2 && !s.picked) { rangePick = { anchor: s.i1, act }; selHint("カットの終わりの行を押して。この行だけなら、同じ行をもう一度押す。"); return; }
   const spk = $("#selSpk").value; try { localStorage.setItem("onsei-spk", spk); } catch (x) {}
-  const s = selInfo, range = `${fmt(s.start)}${s.end - s.start > 3 ? "-" + fmt(s.end) : ""}`, who = spk ? `${spk}「${s.quote}」` : `「${s.quote}」`;
-  let instruction = "";
-  const next = segs[s.i2 + 1];
+  const multi = s.line && s.i2 > s.i1;
+  const who = (spk || "") + (multi ? `「${segs[s.i1].t.slice(0, 20)}」から「${segs[s.i2].t.slice(-20)}」まで` : `「${s.quote}」`), range = `${fmt(s.start)}${s.end - s.start > 3 ? "-" + fmt(s.end) : ""}`;
+  // カットのあと、どの言葉から続くか。行の途中までを選んだときは、その行の残り。行ごと選んだときは、次の行
+  const rest = String(s.after || "").replace(/^[\s、。]+/, ""), next = segs[s.i2 + 1], resume = rest.length >= 2 ? rest : next ? next.t : "";
+  let instruction = "", extra = {};
   if (act === "削除") instruction = `${range} ${who}を削除`;
-  else if (act === "途中カット") instruction = `${fmt(s.start)}-${fmt(s.end)} ${who}を全部カット` + (next ? `\n「${next.t.slice(0, 20)}」から始めてください` : "");
+  else if (act === "途中カット") instruction = `${fmt(s.start)}-${fmt(s.end)} ${who}を全部カット` + (resume ? `\n「${resume.slice(0, 20)}」から始めてください` : "");
   else if (act === "言い直し") instruction = `${range} ${who}を削除して、直後の言い直しだけ使ってください`;
+  else if (act === "フィラー") { const F = [...new Set(s.quote.match(/えーっと|えーと|えっと|えー|あのー|そのー|うーん|んー/g) || [])].slice(0, 5); instruction = `${fmt(s.start)}-${fmt(s.end)} ${spk ? spk + "の" : ""}フィラー音(えー・あの など)を削除` + (F.length ? ` 字幕に出ているもの: ${F.map(x => "「" + x + "」").join("")}` : ""); extra = { autoIns: instruction }; }
   else if (act === "差し替え") { const src = prompt2("差し替え元(例: 2話の2:13の「歴史」)。空なら後で書く"); instruction = `${range} ${who}を差し替え${src ? "\n差し替え元: " + src : ""}`; }
-  else { p.hidden = true; document.getSelection()?.removeAllRanges(); selInfo = null; openComment({ start: s.start, end: s.end, quote: s.quote, speaker: spk }); return; }
-  await addItem({ kind: "mine", type: act, start: s.start, end: s.end, quote: s.quote, speaker: spk, instruction });
-  p.hidden = true; document.getSelection()?.removeAllRanges(); selInfo = null;
-});
+  else { shut(); openComment({ start: s.start, end: s.end, quote: s.quote, speaker: spk }); return; }
+  await addItem({ kind: "mine", type: act, start: s.start, end: s.end, quote: s.quote, speaker: spk, instruction, ...extra });
+  shut();
+}
+$("#selPanel").querySelectorAll("[data-act]").forEach(b => b.onclick = () => doAct(b.dataset.act));
+$("#selRange").onclick = () => { if (!selInfo) return; rangePick = { anchor: selInfo.i1, act: null }; selHint("範囲の終わりにしたい行を押して。"); };
+$("#selPickX").onclick = () => { rangePick = null; selHint(""); };
 try { const s = localStorage.getItem("onsei-spk"); if (s !== null) $("#selSpk").value = s; } catch (x) {}
 
 /* ---------- タブ: 橋本・AIの指摘 ---------- */
@@ -1248,11 +1362,35 @@ function bindItems(root) {
 }
 
 /* ---------- タブ: 自分の指示 ---------- */
+// 指示の前後だけを、カットを反映して聞く
+const PV_WINS = [[10, "10秒"], [30, "30秒"], [60, "1分"], [180, "3分"], [300, "5分"]];
+let pvWin = (() => { try { const v = +localStorage.getItem("onsei-pv-win"); return PV_WINS.some(w => w[0] === v) ? v : 10; } catch (e) { return 10; } })();
+let pv = null; // 聞いている最中: { id, stopAt, prev(通しの試聴がもともと入っていたか) }
+function endPv(pause) {
+  if (!pv) return; const p = pv; pv = null;
+  if (pause && !audio.paused) audio.pause();
+  if (!p.prev) { cutPrev = false; clearInterval(cutTimer); cutTimer = null; }
+  document.querySelectorAll("[data-pv].on").forEach(x => { x.classList.remove("on"); x.textContent = "▶ 前後を聞く"; });
+}
+function playAround(it, btn) {
+  if (pv && pv.id === it.id) { endPv(true); return; }
+  endPv(false);
+  if (!audio.src || !audio.duration) { banner("音源をまだ読み込んでいる。少し待ってから押して。"); return; }
+  const prev = cutPrev; calcCuts(); cutPrev = true; clearInterval(cutTimer); cutTimer = setInterval(cutSkip, 60);
+  pv = { id: it.id, stopAt: Math.min(audio.duration, Math.max(it.end || 0, it.start || 0) + pvWin), prev };
+  seek(Math.max(0, (it.start || 0) - pvWin)); audio.play().catch(() => {});
+  if (btn) { btn.classList.add("on"); btn.textContent = "■ 止める"; }
+}
 function renderMine() {
   const b = $("#tabBody"); const list = items.filter(i => i.kind === "mine");
-  b.innerHTML = `<p class="meta">文字起こしで選んだ箇所と、再生バーのボタンで付けた印。文面はそのまま書き出しに入る。</p>` + (list.length ? list.map(i => `<div class="item" data-id="${esc(i.id)}"><div class="head"><span class="time" data-seek="${i.start || 0}">${fmt(i.start)}</span><span class="tag">${esc(i.type)}</span></div><textarea data-ins style="min-height:56px">${esc(i.instruction)}</textarea><div class="dec"><button class="sm ghost" data-del>削除</button></div></div>`).join("") : '<p class="empty">まだない。</p>');
+  b.innerHTML = `<p class="meta">文字起こしで選んだ箇所と、再生バーのボタンで付けた印。文面は、そのまま「投稿」の文面に入る。</p>
+    <p class="lbl" style="margin:12px 0 4px">前後を聞く長さ</p><div class="pvbar">${PV_WINS.map(([v, l]) => `<button type="button" class="chip${pvWin === v ? " on" : ""}" data-pvw="${v}">${l}</button>`).join("")}</div>
+    <p class="hint">「▶ 前後を聞く」を押すと、その指示の少し前から少し後までを、カットした所を飛ばして再生する。</p>
+    <label class="follow" style="margin:4px 0 8px"><input type="checkbox" id="cutAll" ${cutPrev && !pv ? "checked" : ""}> 通して聞くときも、カットした所を飛ばす</label>` + (list.length ? list.map(i => `<div class="item" data-id="${esc(i.id)}"><div class="head"><span class="time" data-seek="${i.start || 0}">${fmt(i.start)}</span><span class="tag">${esc(i.type === "フィラー" ? "フィラー音を削除" : i.type)}</span></div><textarea data-ins style="min-height:56px">${esc(i.instruction)}</textarea><div class="dec"><button type="button" class="sm${pv && pv.id === i.id ? " on" : ""}" data-pv>${pv && pv.id === i.id ? "■ 止める" : "▶ 前後を聞く"}</button><button class="sm ghost" data-del>削除</button></div></div>`).join("") : '<p class="empty">まだない。</p>');
   b.querySelectorAll("[data-seek]").forEach(el => el.onclick = () => { seek(+el.dataset.seek - 2); audio.play().catch(() => {}); });
-  b.querySelectorAll(".item").forEach(c => { const id = c.dataset.id; c.querySelector("[data-ins]").onchange = e => updateDoc(doc(db, "episodes", ep.id, "items", id), { instruction: e.target.value }); c.querySelector("[data-del]").onclick = () => deleteDoc(doc(db, "episodes", ep.id, "items", id)); });
+  b.querySelectorAll("[data-pvw]").forEach(x => x.onclick = () => { pvWin = +x.dataset.pvw; try { localStorage.setItem("onsei-pv-win", String(pvWin)); } catch (e) {} b.querySelectorAll("[data-pvw]").forEach(y => y.classList.toggle("on", y === x)); });
+  $("#cutAll").onchange = e => { endPv(false); setCutPrev(e.target.checked); };
+  b.querySelectorAll(".item").forEach(c => { const id = c.dataset.id; c.querySelector("[data-ins]").onchange = e => updateDoc(doc(db, "episodes", ep.id, "items", id), { instruction: e.target.value }); c.querySelector("[data-del]").onclick = () => deleteDoc(doc(db, "episodes", ep.id, "items", id)); c.querySelector("[data-pv]").onclick = e => { const it = items.find(x => x.id === id); if (it) playAround(it, e.currentTarget); }; });
 }
 
 /* ---------- タブ: まとめて削除 ---------- */
@@ -1311,7 +1449,13 @@ function buildOut() {
     fb.forEach(t => { const i = t.head; lines.push(`${fmt(i.start)} ${i.kind === "ai" && t.kids.length ? "AI・橋本さん" : ({ hashimoto: "橋本さん", ai: "AI", other: "" })[i.kind] || ""}の指摘 → ${i.decision === "採用" ? "修正お願いします" : i.decision === "不採用" ? "そのままでOK" : "保留"}${i.reply ? "(" + i.reply + ")" : ""}`); });
     lines.push("");
   }
-  if (mine.length) { lines.push("■ 深井からの追加の指示"); mine.forEach(i => lines.push(i.instruction)); }
+  const fil = mine.filter(i => i.type === "フィラー"), rest = mine.filter(i => i.type !== "フィラー");
+  if (rest.length) { lines.push("■ 深井からの追加の指示"); rest.forEach(i => lines.push(i.instruction)); }
+  if (fil.length) { // フィラー音は、範囲だけを並べて1つの指示にまとめる(文面を自分で書き換えたものは、そのまま出す)
+    if (rest.length) lines.push("");
+    lines.push("■ フィラー音の削除(下の範囲の「えー」「あの」などを削ってください)");
+    fil.forEach(i => lines.push(i.autoIns && i.instruction === i.autoIns ? `${fmt(i.start)}-${fmt(i.end)}${i.speaker ? " " + i.speaker : ""}` : i.instruction));
+  }
   const pending = th.filter(t => !t.head.decision).length;
   return { text: lines.join("\n"), pending };
 }

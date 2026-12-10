@@ -368,7 +368,7 @@ html[data-plain] .tx .seg mark.c{background:var(--soft2);color:inherit;text-deco
 .inboxrow{margin:18px 0 0;text-align:center}
 
 /* 字幕の上に出す、橋本さん・AIの指摘。どの発言への指摘かが、その場で分かるようにする */
-.fbn{display:flex;flex-direction:column;gap:6px;margin:5px 0 3px;padding:9px 10px;border-radius:12px;background:light-dark(#fff,#14161b);color:light-dark(#15171c,#f2f3f5);font-size:14px;font-weight:500;line-height:1.55;letter-spacing:0;cursor:pointer;user-select:none;-webkit-user-select:none;-webkit-tap-highlight-color:transparent}
+.fbn{display:flex;flex-direction:column;gap:6px;margin:5px 0 3px;padding:9px 10px;border-radius:12px;background:light-dark(#fff,#262a32);color:light-dark(#15171c,#f2f3f5);font-size:14px;font-weight:500;line-height:1.55;letter-spacing:0;cursor:pointer;user-select:none;-webkit-user-select:none;-webkit-tap-highlight-color:transparent}
 .fbp{--c:var(--mute);border-left:4px solid var(--c);padding-left:9px}
 .fbp.who-hashimoto{--c:var(--hs)}.fbp.who-ai{--c:var(--ai)}
 .fbh{display:flex;gap:4px;align-items:center}
@@ -394,3 +394,49 @@ html[data-plain] .tx .seg .hq{background:color-mix(in srgb,var(--c) 16%,transpar
 /* 指摘から指摘へ */
 .fbnav{display:inline-flex;align-items:center;gap:2px;flex:none}
 .fbnav .fbnl{min-width:5.6em;text-align:center;font-size:13px;font-weight:800;font-variant-numeric:tabular-nums;white-space:nowrap}
+
+/* 不採用にした指摘は、暗く沈める(読めるが、目に入ってこない) */
+.fbn.d-不採用{opacity:1;background:rgb(0 0 0/.36);color:rgb(255 255 255/.6)}
+.fbn.d-不採用 .fbp{--c:rgb(255 255 255/.34)}
+.fbn.d-不採用 button.fbtime{color:rgb(255 255 255/.7)}
+.fbn.d-不採用 .fbr{color:rgb(255 255 255/.5)}
+.tx .fbn.d-不採用 .tag{background:rgb(255 255 255/.12);color:rgb(255 255 255/.72)}
+html[data-plain] .tx .fbn.d-不採用{background:light-dark(#cfd3da,#060708);color:light-dark(#4b515c,#8a909b)}
+html[data-plain] .tx .fbn.d-不採用 .fbp{--c:light-dark(#8a909b,#4b515c)}
+html[data-plain] .tx .fbn.d-不採用 button.fbtime,html[data-plain] .tx .fbn.d-不採用 .fbr{color:inherit}
+html[data-plain] .tx .fbn.d-不採用 .tag{background:rgb(0 0 0/.08);color:inherit}
+html[data-plain][style*="dark"] .tx .fbn.d-不採用 .tag{background:rgb(255 255 255/.1)}
+.item.d-不採用{opacity:1;background:light-dark(#cfd3da,#060708);color:light-dark(#4b515c,#8a909b)}
+.seg .hq.off,.tx .seg .hq.off,html[data-plain] .tx .seg .hq.off{background:none;color:inherit;box-shadow:inset 0 -2px 0 color-mix(in srgb,currentColor 35%,transparent)}
+/* 判断がまだの指摘: 押せることが分かる形に */
+.fbmore{display:inline-flex;align-items:center;min-height:26px;padding:0 10px;border-radius:999px;background:light-dark(#eef0f3,#23262d);color:light-dark(#15171c,#f2f3f5);font-weight:800}
+/* 時刻のボタン: 見た目は小さいまま、押せる範囲だけ広げる */
+button.fbtime{position:relative}
+button.fbtime::after{content:"";position:absolute;inset:-7px -6px}
+/* フィラー音を削除する範囲 */
+.seg mark.f{background:none;color:inherit;text-decoration:underline wavy;text-decoration-color:var(--red);text-decoration-thickness:2px;text-underline-offset:5px}
+.tx .seg mark.f{background:none;color:inherit;text-decoration:underline wavy #ffb3ad;text-decoration-thickness:2px;text-underline-offset:5px}
+html[data-plain] .tx .seg mark.f{background:none;text-decoration-color:var(--red)}
+/* 使い方はたたんでおく(主役は字幕) */
+.txhelp summary{display:inline-flex;align-items:center;min-height:32px;font-size:12px;font-weight:700;color:var(--mute);cursor:pointer}
+.txhelp .meta{margin:2px 0 6px}
+/* 範囲選びの案内 */
+.selhint{display:flex;gap:10px;align-items:center;margin:0 0 10px;font-size:14px;font-weight:700;line-height:1.5}
+.selhint[hidden]{display:none}
+.selhint span{flex:1}
+.selhint button{flex:none}
+.selpanel.picking{padding:10px 14px}
+.selpanel.picking .selhead,.selpanel.picking .selexist,.selpanel.picking .selrow{display:none}
+.selpanel.picking .selhint{margin:0}
+/* 前後を聞く長さ */
+.pvbar{display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin:10px 0 2px}
+.pvbar .lbl{margin:0 4px 0 0}
+
+/* 範囲を広げる: 指示のボタンとは役目が違うので、選んだ言葉のそばに文字だけで置く */
+.selqw{flex:1;display:flex;flex-direction:column;align-items:flex-start;gap:2px}
+.selqw .selq{flex:none;width:100%}
+#selRange{padding:0 2px;min-height:36px;color:var(--acc);font-size:13px}
+#selRange[hidden]{display:none}
+.pvbar{flex-wrap:nowrap;margin:0 0 2px}
+.pvbar .chip{flex:1 1 0;min-width:0;padding-left:0;padding-right:0;justify-content:center}
+.txhelp > button{margin:4px 0 6px}
