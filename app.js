@@ -461,9 +461,9 @@ async function blPost(issueKey, text) {
   await blRecent(issueKey); // キーと課題を先に確かめる
   const url = `${BL}/issues/${encodeURIComponent(issueKey)}/comments?apiKey=${encodeURIComponent(blKey())}`;
   const opt = { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body: "content=" + encodeURIComponent(text) };
-  try { const r = await fetch(url, opt); if (r.ok) return true; throw new Error("x"); }
-  catch (e) { // 返事を読めない設定のことがあるので、送ったあと実際に付いたかを読んで確かめる
-    if (e.message !== "x") await fetch(url, { ...opt, mode: "no-cors" }).catch(() => {});
+  try { const r = await fetch(url, opt); if (r.ok) return true; }
+  catch (e) { /* 返事を読めない設定のことがある。送り直すと二重になるので、付いたかどうかを読んで確かめる */ }
+  {
     await new Promise(r => setTimeout(r, 2500));
     const list = await blRecent(issueKey); const head = text.slice(0, 40);
     if (list.some(c => (c.content || "").startsWith(head) && Date.now() - new Date(c.created).getTime() < 5 * 60000)) return true;
