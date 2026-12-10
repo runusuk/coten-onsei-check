@@ -548,3 +548,17 @@ window.onseiImport = async (d) => {
   }
   return id;
 };
+
+/* ---------- 設定(画面の色) ---------- */
+function applyTheme(t) {
+  const root = document.documentElement; root.style.colorScheme = (t === "light" || t === "dark") ? t : "";
+  const dark = t === "dark" || (t !== "light" && matchMedia("(prefers-color-scheme: dark)").matches);
+  document.querySelector('meta[name="theme-color"]')?.setAttribute("content", dark ? "#111111" : "#ffffff");
+  document.querySelectorAll("#themeRow [data-theme]").forEach(b => b.classList.toggle("on", b.dataset.theme === (t || "auto")));
+}
+function curTheme() { try { return localStorage.getItem("onsei-theme") || "auto"; } catch (e) { return "auto"; } }
+$("#setBtn").onclick = () => { applyTheme(curTheme()); $("#setDlg").showModal(); };
+$("#setClose").onclick = () => $("#setDlg").close();
+document.querySelectorAll("#themeRow [data-theme]").forEach(b => b.onclick = () => { try { localStorage.setItem("onsei-theme", b.dataset.theme); } catch (e) {} applyTheme(b.dataset.theme); });
+matchMedia("(prefers-color-scheme: dark)").addEventListener?.("change", () => applyTheme(curTheme()));
+applyTheme(curTheme());

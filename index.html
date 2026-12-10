@@ -9,13 +9,26 @@
 <link rel="icon" href="icon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="icon.svg">
 <link rel="stylesheet" href="style.css">
+<script>try{var t=localStorage.getItem("onsei-theme");if(t==="light"||t==="dark")document.documentElement.style.colorScheme=t}catch(e){}</script>
 </head>
 <body>
 <header class="top">
   <a class="brand" href="#">COTEN 音声チェック</a>
   <span id="net" class="net"></span>
   <span id="who" class="who"></span>
+  <button id="setBtn" class="sm ghost" type="button" aria-label="設定">設定</button>
 </header>
+<dialog id="setDlg" class="dlg">
+  <h2>設定</h2>
+  <p class="lbl">画面の色</p>
+  <div class="row" id="themeRow">
+    <button type="button" class="sm" data-theme="auto">端末に合わせる</button>
+    <button type="button" class="sm" data-theme="light">ライト(白)</button>
+    <button type="button" class="sm" data-theme="dark">ダーク(黒)</button>
+  </div>
+  <p class="hint">この端末だけに保存される。Mac・Windows・iPhoneで別々に選べる。</p>
+  <div class="row" style="justify-content:flex-end"><button type="button" class="pri sm" id="setClose">閉じる</button></div>
+</dialog>
 <div id="banner" class="banner" role="status"></div>
 <main id="app"><p class="empty">読み込み中…</p></main>
 

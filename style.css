@@ -92,3 +92,10 @@ pre.out{white-space:pre-wrap;background:var(--card);border:1px solid var(--line)
 .item .dec .lbl{margin:0}
 .seg .fbb{display:flex;gap:3px;align-items:flex-start;padding-top:4px;cursor:pointer;user-select:none;-webkit-user-select:none}
 .filters .meta{align-self:center}
+
+/* 設定・ダークモード */
+.tag.ok,.tag.warn,.tag.org{color:light-dark(#fff,#111)}
+.dlg{border:1.5px solid var(--ink);border-radius:12px;background:var(--bg);color:var(--ink);padding:18px;max-width:min(92vw,440px);width:100%}
+.dlg::backdrop{background:rgba(0,0,0,.5)}
+.dlg h2{margin:0 0 8px;font-size:18px}
+#setBtn{margin-left:8px}
