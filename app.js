@@ -224,7 +224,7 @@ function aiPanel() {
   }
   return `<div class="card aip"><b>AIで字幕を全部直す</b>
     <p class="sub">台本と前後の文脈から、人名や用語の聞き間違いを直す。話した言葉そのものは変えない(「はい」「えー」も残す)。直す前に、どこをどう直すかを一覧で見せる。</p>
-    ${hasKey ? "" : '<p class="sub"><b>いまの頼み方:</b> ウルナンムのチャットで「〇〇編の字幕直して」と言う。ウルナンムが台本と字幕を読んで直し、ここに反映する。(このボタンから直すには、設定にAnthropicのキーが要る)</p>'}
+    ${hasKey ? "" : '<p class="sub" style="color:var(--red);font-weight:700">先に、右上の「設定」→「AIで字幕を直すためのキー」に、Anthropicのキーを入れて。</p>'}
     <label style="margin-top:8px">台本のリンク <span class="hint">Googleドキュメント。空でも動くが、あるほうが正確</span><input id="aiScript" placeholder="https://docs.google.com/document/d/…" value="${esc(sc)}"></label>
     <div class="row" style="margin-top:10px"><button type="button" class="pri" id="aiGo" ${hasKey && !st.busy ? "" : "disabled"}>この回の字幕を直す</button>${ep.txFixed ? '<button type="button" class="sm" id="aiUndo">AIで直す前の字幕に戻す</button>' : ""}<button type="button" class="ghost" id="aiClose">閉じる</button></div>
     <p class="meta" id="aiMsg">${esc(st.msg)}</p></div>`;
@@ -647,7 +647,7 @@ function renderTx() {
     return;
   }
   const fbAt = items.filter(x => x.kind !== "mine");
-  b.innerHTML = (aiOpen ? aiPanel() : "") + `<div class="txbar"><span class="meta">${COARSE ? "行を押すと指示を作れる(長押しで一部だけ選べる)。時刻を押すとそこから再生。" : "文字を選ぶと、カット・差し替えの指示を作れる。時刻を押すとそこから再生。"}</span><span class="txtools">${aiOpen ? "" : `<button type="button" class="sm" id="aiOpenBtn">${ep.txFixed ? "字幕は直し済み ✓" : "字幕を直す"}</button>`}<label class="follow"><input type="checkbox" id="follow" ${followOn ? "checked" : ""}> 再生に合わせて動かす</label></span></div>
+  b.innerHTML = (aiOpen ? aiPanel() : "") + `<div class="txbar"><span class="meta">${COARSE ? "行を押すと指示を作れる(長押しで一部だけ選べる)。時刻を押すとそこから再生。" : "文字を選ぶと、カット・差し替えの指示を作れる。時刻を押すとそこから再生。"}</span><span class="txtools">${aiOpen ? "" : `<button type="button" class="sm" id="aiOpenBtn">${ep.txFixed ? "AIで直し済み ✓" : "AIで字幕を直す"}</button>`}<label class="follow"><input type="checkbox" id="follow" ${followOn ? "checked" : ""}> 再生に合わせて動かす</label></span></div>
   <div class="tx" id="tx">${segs.map((s, i) => { const ms = marksFor(i); let x = esc(s.t); ms.forEach(m => { const q = esc(m.quote); if (q && x.includes(q)) x = x.replace(q, `<mark>${q}</mark>`); }); const fs = fbAt.filter(f => (f.start || 0) >= s.s && (f.start || 0) < (segs[i + 1] ? segs[i + 1].s : Infinity)); const bd = [...new Set(fs.map(f => f.kind))].map(k => `<span class="tag who-${k}">${WHO[k] || "他"}</span>`).join(""); return `<div class="seg${ms.length ? " has" : ""}" data-i="${i}"><span class="t" data-seek="${s.s}">${fmt(s.s)}</span><span class="x">${x}</span>${bd ? `<span class="fbb" data-gofb title="指摘を見る">${bd}</span>` : ""}</div>`; }).join("")}</div>`;
   b.querySelectorAll("[data-gofb]").forEach(el => el.onclick = () => { tab = "fb"; renderEp(); });
   b.querySelectorAll("[data-seek]").forEach(el => el.onclick = () => { seek(+el.dataset.seek); audio.play().catch(() => {}); });
