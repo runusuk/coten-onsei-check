@@ -78,3 +78,17 @@ pre.out{white-space:pre-wrap;background:var(--card);border:1px solid var(--line)
 /* 再生中の行を目立たせ、これから読まれる行は薄くする */
 .seg.cur{font-weight:700}
 .seg.cur ~ .seg .x{color:var(--mute)}
+
+/* 出どころ(AI / 橋本)の見分け */
+:root{--ai:light-dark(#1d4ed8,#8ab0ff);--hs:light-dark(#7e22ce,#d0a2ff)}
+.tag.who-ai{background:var(--ai);color:light-dark(#fff,#111)}.tag.who-hashimoto{background:var(--hs);color:light-dark(#fff,#111)}
+.lbl{font-size:12px;font-weight:800;margin-top:6px}
+.who-ai-t{color:var(--ai)}.who-hashimoto-t{color:var(--hs)}
+.item .re{border-left:4px solid var(--hs);margin:8px 0 8px 6px;padding:2px 0 2px 10px}
+.item .re.none{border-left-color:var(--line);color:var(--mute);font-size:13px}
+.item .re .time{font-weight:700;font-size:12px}
+.resel{display:flex;gap:6px;align-items:center;flex-wrap:wrap;font-size:12px;color:var(--mute);margin:4px 0}
+.resel select{width:auto;max-width:100%;min-height:34px;font-size:13px}
+.item .dec .lbl{margin:0}
+.seg .fbb{display:flex;gap:3px;align-items:flex-start;padding-top:4px;cursor:pointer;user-select:none;-webkit-user-select:none}
+.filters .meta{align-self:center}

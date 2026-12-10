@@ -85,7 +85,7 @@ async function loadTranscript(epId, field) {
 
 /* ---------- 状態 ---------- */
 let me = null, episodes = [], view = { name: "home" }, ep = null, segs = [], items = [], unsubItems = null, unsubEps = null, tab = "tx", curSeg = -1;
-let fltKind = new Set(), fltDec = new Set();
+let fltKind = new Set(), fltDec = new Set(), fltWho = new Set();
 const audio = $("#audio");
 
 /* ---------- 起動とログイン ---------- */
@@ -166,7 +166,7 @@ function epHeader() {
   const e = episodes.find(x => x.id === ep.id) || ep; ep = e; revSegs = revSegs && revFor === ep.id ? revSegs : null; revFor = ep.id;
   return `<div class="meta">${esc(e.series || "")}</div><h1>${esc(e.no || "")} ${esc(e.title || "")}</h1>
   <div class="row"><span class="meta" id="aStat">音源: 準備中</span><button class="sm" id="offBtn">オフライン用に保存</button>${e.backlogKey ? `<a class="btn sm ghost" target="_blank" rel="noopener" href="https://coten.backlog.com/view/${esc(e.backlogKey)}">Backlog</a>` : ""}<a class="btn sm ghost" href="#">一覧へ</a></div>
-  <div class="tabs">${[["tx", "文字起こし"], ["fb", "橋本・AIの指摘"], ["mine", "自分の指示"], ["bulk", "まとめて削除"], ["rev", "修正版チェック"], ["out", "書き出し"]].map(([k, l]) => `<button data-tab="${k}" class="${tab === k ? "on" : ""}">${l}${k === "fb" ? ` (${items.filter(i => i.kind !== "mine" && !i.decision).length})` : k === "mine" ? ` (${items.filter(i => i.kind === "mine").length})` : ""}</button>`).join("")}</div>`;
+  <div class="tabs">${[["tx", "文字起こし"], ["fb", "橋本・AIの指摘"], ["mine", "自分の指示"], ["bulk", "まとめて削除"], ["rev", "修正版チェック"], ["out", "書き出し"]].map(([k, l]) => `<button data-tab="${k}" class="${tab === k ? "on" : ""}">${l}${k === "fb" ? ` (${fbThreads().filter(t => !t.head.decision).length})` : k === "mine" ? ` (${items.filter(i => i.kind === "mine").length})` : ""}</button>`).join("")}</div>`;
 }
 let lastScroll = 0;
 function renderEp(fromSnap) {
@@ -286,8 +286,10 @@ function renderTx() {
     $("#txFile").onchange = async e => { const f = e.target.files[0]; if (!f) return; try { const s = parseTranscript(await f.text(), f.name); await saveTranscript(ep.id, s); segs = s; renderEp(); } catch (x) { banner("読み込めなかった: " + x.message); } };
     return;
   }
+  const fbAt = items.filter(x => x.kind !== "mine");
   b.innerHTML = `<div class="row" style="justify-content:space-between"><label class="hint" style="margin:0;display:flex;gap:6px;align-items:center"><input type="checkbox" id="follow" checked style="width:auto"> 再生位置に合わせてスクロール</label><span class="meta">文字を選ぶと、カット・差し替えの指示を作れる。時刻を押すとそこから再生。</span></div>
-  <div class="tx" id="tx">${segs.map((s, i) => { const ms = marksFor(i); let x = esc(s.t); ms.forEach(m => { const q = esc(m.quote); if (q && x.includes(q)) x = x.replace(q, `<mark>${q}</mark>`); }); return `<div class="seg${ms.length ? " has" : ""}" data-i="${i}"><span class="t" data-seek="${s.s}">${fmt(s.s)}</span><span class="x">${x}</span></div>`; }).join("")}</div>`;
+  <div class="tx" id="tx">${segs.map((s, i) => { const ms = marksFor(i); let x = esc(s.t); ms.forEach(m => { const q = esc(m.quote); if (q && x.includes(q)) x = x.replace(q, `<mark>${q}</mark>`); }); const fs = fbAt.filter(f => (f.start || 0) >= s.s && (f.start || 0) < (segs[i + 1] ? segs[i + 1].s : Infinity)); const bd = [...new Set(fs.map(f => f.kind))].map(k => `<span class="tag who-${k}">${WHO[k] || "他"}</span>`).join(""); return `<div class="seg${ms.length ? " has" : ""}" data-i="${i}"><span class="t" data-seek="${s.s}">${fmt(s.s)}</span><span class="x">${x}</span>${bd ? `<span class="fbb" data-gofb title="指摘を見る">${bd}</span>` : ""}</div>`; }).join("")}</div>`;
+  b.querySelectorAll("[data-gofb]").forEach(el => el.onclick = () => { tab = "fb"; renderEp(); });
   b.querySelectorAll("[data-seek]").forEach(el => el.onclick = () => { seek(+el.dataset.seek); audio.play().catch(() => {}); });
   curSeg = -1;
 }
@@ -343,32 +345,63 @@ function parseBacklog(text, kind) {
   out.forEach(o => { o.type = catOf(o.body); o.judge = JUDGE.test(o.body); });
   return out;
 }
+const WHO = { ai: "AI", hashimoto: "橋本", other: "他", mine: "自分" };
+// AIの指摘(先)に、橋本さんの指摘(後)をぶら下げる。re が入っていればそれに従い、無ければ時刻の近さ(8秒以内)で結ぶ
+function fbThreads() {
+  const fb = items.filter(i => i.kind !== "mine"), ai = fb.filter(i => i.kind === "ai"), kids = new Map(), heads = [];
+  const gap = (a, h) => Math.max(0, Math.max(a.start || 0, h.start || 0) - Math.min(a.end || a.start || 0, h.end || h.start || 0));
+  fb.forEach(i => {
+    if (i.kind !== "hashimoto") { heads.push(i); return; }
+    let to = null;
+    if (i.re && i.re !== "none") to = ai.find(a => a.id === i.re) || null;
+    if (!to && i.re !== "none" && !i.re) { const c = ai.map(a => [gap(a, i), Math.abs((a.start || 0) - (i.start || 0)), a]).filter(x => x[0] <= 8).sort((x, y) => x[0] - y[0] || x[1] - y[1])[0]; if (c) to = c[2]; }
+    if (to) { if (!kids.has(to.id)) kids.set(to.id, []); kids.get(to.id).push(i); } else heads.push(i);
+  });
+  return heads.map(h => ({ head: h, kids: (kids.get(h.id) || []).sort((a, c) => (a.start || 0) - (c.start || 0)) }));
+}
+function whoOf(t) { return t.head.kind === "ai" ? (t.kids.length ? "AI＋橋本" : "AIだけ") : t.head.kind === "hashimoto" ? "橋本だけ" : "その他"; }
 function renderFb() {
   const b = $("#tabBody");
-  const fb = items.filter(i => i.kind !== "mine");
-  const cats = [...new Set(fb.map(i => i.type))];
-  let list = fb.filter(i => (!fltKind.size || fltKind.has(i.type)) && (!fltDec.size || fltDec.has(i.decision || "未判断")));
-  list.sort((a, c) => (c.judge ? 1 : 0) - (a.judge ? 1 : 0) || (a.start || 0) - (c.start || 0));
-  b.innerHTML = `<details class="card"${fb.length ? "" : " open"}><summary><b>指摘を取り込む</b> <span class="meta">Backlogの橋本さんのコメントを貼り付ける</span></summary>
+  const th = fbThreads();
+  const cats = [...new Set(th.map(t => t.head.type))];
+  const whos = ["AI＋橋本", "AIだけ", "橋本だけ", "その他"].filter(w => th.some(t => whoOf(t) === w));
+  let list = th.filter(t => (!fltKind.size || fltKind.has(t.head.type)) && (!fltDec.size || fltDec.has(t.head.decision || "未判断")) && (!fltWho.size || fltWho.has(whoOf(t))));
+  const jd = t => (t.head.judge || t.kids.some(k => k.judge)) ? 1 : 0;
+  list.sort((a, c) => jd(c) - jd(a) || (a.head.start || 0) - (c.head.start || 0));
+  b.innerHTML = `<details class="card"${th.length ? "" : " open"}><summary><b>指摘を取り込む</b> <span class="meta">Backlogのコメントを貼り付ける。AIチェック → 橋本さん の順に入れる</span></summary>
     <div class="row" style="margin-top:8px"><select id="imKind" style="width:auto"><option value="hashimoto">橋本さん</option><option value="ai">AIチェック</option><option value="other">その他</option></select></div>
-    <textarea id="imText" placeholder="12:34 深井さん「〜」 鼻をすする音をカット&#10;13:05〜13:20 …"></textarea><div class="row"><button class="pri sm" id="imGo">取り込む</button><span class="meta" id="imMsg"></span></div></details>
-    <div class="filters">${cats.map(c => `<button class="chip${fltKind.has(c) ? " on" : ""}" data-fk="${esc(c)}">${esc(c)} ${fb.filter(i => i.type === c).length}</button>`).join("")}</div>
-    <div class="filters">${["未判断", "採用", "不採用", "保留"].map(d => `<button class="chip${fltDec.has(d) ? " on" : ""}" data-fd="${d}">${d} ${fb.filter(i => (i.decision || "未判断") === d).length}</button>`).join("")}</div>
+    <textarea id="imText" placeholder="12:34 深井さん「〜」 鼻をすする音をカット&#10;13:05〜13:20 …"></textarea><div class="row"><button class="pri sm" id="imGo">取り込む</button><span class="meta" id="imMsg"></span></div>
+    <p class="hint">橋本さんの指摘は、時刻が近いAIの指摘(8秒以内)に自動でぶら下がる。違っていたら、カードの「どの指摘への返事か」で直せる。</p></details>
+    ${whos.length ? `<div class="filters"><span class="meta">出どころ</span>${whos.map(w => `<button class="chip${fltWho.has(w) ? " on" : ""}" data-fw="${w}">${w} ${th.filter(t => whoOf(t) === w).length}</button>`).join("")}</div>` : ""}
+    <div class="filters">${cats.map(c => `<button class="chip${fltKind.has(c) ? " on" : ""}" data-fk="${esc(c)}">${esc(c)} ${th.filter(t => t.head.type === c).length}</button>`).join("")}</div>
+    <div class="filters">${["未判断", "採用", "不採用", "保留"].map(d => `<button class="chip${fltDec.has(d) ? " on" : ""}" data-fd="${d}">${d} ${th.filter(t => (t.head.decision || "未判断") === d).length}</button>`).join("")}</div>
     ${fltKind.size === 1 ? `<div class="row"><button class="sm" id="bulkAdopt">表示中の未判断を全部「採用」</button><input id="bulkNote" placeholder="まとめての一言(例: 呼吸系は指摘どおり全部カットで)" style="flex:1 1 240px"></div>` : ""}
-    <div id="fbList">${list.length ? list.map(itemCard).join("") : '<p class="empty">指摘はまだない。</p>'}</div>`;
+    <div id="fbList">${list.length ? list.map(t => itemCard(t.head, t.kids)).join("") : '<p class="empty">指摘はまだない。</p>'}</div>`;
   $("#imGo").onclick = async () => { const arr = parseBacklog($("#imText").value, $("#imKind").value); if (!arr.length) { $("#imMsg").textContent = "時刻(例 12:34)で始まる行が見つからなかった"; return; } const bt = writeBatch(db); arr.forEach(a => bt.set(doc(collection(db, "episodes", ep.id, "items")), { ...a, decision: null, reply: "", by: me.email, createdAt: Date.now() })); await bt.commit(); $("#imMsg").textContent = arr.length + "件取り込んだ"; };
   b.querySelectorAll("[data-fk]").forEach(x => x.onclick = () => { const k = x.dataset.fk; fltKind.has(k) ? fltKind.delete(k) : fltKind.add(k); renderEp(); });
   b.querySelectorAll("[data-fd]").forEach(x => x.onclick = () => { const k = x.dataset.fd; fltDec.has(k) ? fltDec.delete(k) : fltDec.add(k); renderEp(); });
-  const ba = $("#bulkAdopt"); if (ba) ba.onclick = async () => { const note = $("#bulkNote").value.trim(); const bt = writeBatch(db); list.filter(i => !i.decision).forEach(i => bt.update(doc(db, "episodes", ep.id, "items", i.id), { decision: "採用", reply: note, decidedAt: Date.now() })); await bt.commit(); };
+  b.querySelectorAll("[data-fw]").forEach(x => x.onclick = () => { const k = x.dataset.fw; fltWho.has(k) ? fltWho.delete(k) : fltWho.add(k); renderEp(); });
+  const ba = $("#bulkAdopt"); if (ba) ba.onclick = async () => { const note = $("#bulkNote").value.trim(); const bt = writeBatch(db); list.filter(t => !t.head.decision).forEach(t => bt.update(doc(db, "episodes", ep.id, "items", t.head.id), { decision: "採用", reply: note, decidedAt: Date.now() })); await bt.commit(); };
+  b.querySelectorAll("[data-re]").forEach(x => x.onchange = () => updateDoc(doc(db, "episodes", ep.id, "items", x.dataset.re), { re: x.value }));
   bindItems(b);
 }
-function itemCard(i) {
-  const who = { hashimoto: "橋本", ai: "AI", other: "他", mine: "自分" }[i.kind] || "";
-  return `<div class="item${i.judge && !i.decision ? " judge" : ""}${i.decision ? " d-" + i.decision : ""}" data-id="${esc(i.id)}">
-   <div class="head"><span class="time" data-seek="${i.start || 0}">${fmt(i.start)}</span><span class="tag">${who}</span><span class="tag">${esc(i.type || "")}</span>${i.judge ? '<span class="tag warn">判断が要る</span>' : ""}${i.decision ? `<span class="tag ${i.decision === "採用" ? "ok" : i.decision === "保留" ? "org" : ""}">${i.decision}</span>` : ""}</div>
+// 橋本さんの指摘を、どのAI指摘への返事にするかの選択(前後90秒のAI指摘から選ぶ)
+function reSelect(h, cur) {
+  const near = items.filter(a => a.kind === "ai" && Math.abs((a.start || 0) - (h.start || 0)) <= 90).sort((a, c) => (a.start || 0) - (c.start || 0));
+  if (!near.length) return "";
+  return `<label class="resel">どの指摘への返事か <select data-re="${esc(h.id)}"><option value="none"${cur ? "" : " selected"}>返事ではない(橋本さん独自の指摘)</option>${near.map(a => `<option value="${esc(a.id)}"${cur === a.id ? " selected" : ""}>AI ${fmt(a.start)} ${esc(String(a.body || "").replace(/^\s*[\d:：〜~～\-– ]+/, "").replace(/\s+/g, " ").slice(0, 24))}</option>`).join("")}</select></label>`;
+}
+function itemCard(i, kids = []) {
+  const judge = i.judge || kids.some(k => k.judge);
+  const src = i.kind === "ai" && kids.length ? '<span class="tag who-ai">AI</span><span class="tag who-hashimoto">＋橋本</span>' : `<span class="tag who-${i.kind}">${WHO[i.kind] || ""}</span>`;
+  return `<div class="item k-${i.kind}${judge && !i.decision ? " judge" : ""}${i.decision ? " d-" + i.decision : ""}" data-id="${esc(i.id)}">
+   <div class="head"><span class="time" data-seek="${i.start || 0}">${fmt(i.start)}</span>${src}<span class="tag">${esc(i.type || "")}</span>${judge ? '<span class="tag warn">判断が要る</span>' : ""}${i.decision ? `<span class="tag ${i.decision === "採用" ? "ok" : i.decision === "保留" ? "org" : ""}">${i.decision}</span>` : ""}</div>
+   ${i.kind === "ai" ? '<div class="lbl who-ai-t">① AIの指摘</div>' : i.kind === "hashimoto" ? '<div class="lbl who-hashimoto-t">橋本さんの指摘(AIは触れていない)</div>' : ""}
    <div class="body">${esc(i.body || i.instruction || "")}</div>
+   ${i.kind === "ai" ? (kids.length ? kids.map(k => `<div class="re"><div class="lbl who-hashimoto-t">② 橋本さん → このAIの指摘について <span class="time" data-seek="${k.start || 0}">${fmt(k.start)}</span></div><div class="body">${esc(k.body || "")}</div>${reSelect(k, i.id)}</div>`).join("") : '<div class="re none">② 橋本さんは、この指摘に触れていない</div>') : ""}
+   ${i.kind === "hashimoto" ? reSelect(i, "") : ""}
    ${i.kind === "mine" ? `<div class="dec"><button class="sm ghost" data-del="${esc(i.id)}">削除</button></div>` :
-    `<div class="dec">${["採用", "不採用", "保留"].map(d => `<button class="sm${i.decision === d ? " on" : ""}" data-dec="${d}">${d}</button>`).join("")}<input data-reply value="${esc(i.reply || "")}" placeholder="一言(任意)"></div>`}</div>`;
+    `<div class="dec"><span class="lbl">③ 深井の判断</span>${["採用", "不採用", "保留"].map(d => `<button class="sm${i.decision === d ? " on" : ""}" data-dec="${d}">${d}</button>`).join("")}<input data-reply value="${esc(i.reply || "")}" placeholder="一言(任意)"></div>`}</div>`;
 }
 function bindItems(root) {
   root.querySelectorAll("[data-seek]").forEach(el => el.onclick = () => { seek(+el.dataset.seek - 2); audio.play().catch(() => {}); });
@@ -437,15 +470,15 @@ async function renderRev() {
 /* ---------- タブ: 書き出し ---------- */
 function buildOut() {
   const e = ep; const lines = [];
-  const fb = items.filter(i => i.kind !== "mine" && i.decision).sort((a, b) => a.start - b.start);
+  const th = fbThreads(); const fb = th.filter(t => t.head.decision).sort((a, b) => a.head.start - b.head.start);
   const mine = items.filter(i => i.kind === "mine").sort((a, b) => a.start - b.start);
   if (fb.length) {
     lines.push("■ 指摘への返事");
-    fb.forEach(i => lines.push(`${fmt(i.start)} ${({ hashimoto: "橋本さん", ai: "AI", other: "" })[i.kind] || ""}の指摘 → ${i.decision === "採用" ? "修正お願いします" : i.decision === "不採用" ? "そのままでOK" : "保留"}${i.reply ? "(" + i.reply + ")" : ""}`));
+    fb.forEach(t => { const i = t.head; lines.push(`${fmt(i.start)} ${i.kind === "ai" && t.kids.length ? "AI・橋本さん" : ({ hashimoto: "橋本さん", ai: "AI", other: "" })[i.kind] || ""}の指摘 → ${i.decision === "採用" ? "修正お願いします" : i.decision === "不採用" ? "そのままでOK" : "保留"}${i.reply ? "(" + i.reply + ")" : ""}`); });
     lines.push("");
   }
   if (mine.length) { lines.push("■ 深井からの追加の指示"); mine.forEach(i => lines.push(i.instruction)); }
-  const pending = items.filter(i => i.kind !== "mine" && !i.decision).length;
+  const pending = th.filter(t => !t.head.decision).length;
   return { text: lines.join("\n"), pending };
 }
 const BL = "https://coten.backlog.com/api/v2";
