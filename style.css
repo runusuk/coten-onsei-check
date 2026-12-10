@@ -293,3 +293,7 @@ button.danger:active{background:var(--red);opacity:.75}
 .keywarn{color:var(--red);font-weight:700;font-size:14px;margin:6px 0}
 .keywarn[hidden]{display:none}
 .keybox .meta{word-break:break-all}
+
+/* AIが裏で字幕を直している間のお知らせ */
+.ainote{position:sticky;top:calc(var(--top-h) + env(safe-area-inset-top));z-index:6;background:var(--acc);color:var(--acc-ink);font-size:13px;font-weight:700;padding:6px 16px;text-align:center}
+.ainote[hidden]{display:none}

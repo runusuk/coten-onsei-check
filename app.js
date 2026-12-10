@@ -157,12 +157,12 @@ async function aiCall(key, ctx, lines) {
     return (j.content || []).filter(c => c.type === "text").map(c => c.text).join("\n");
   }
 }
-async function aiFixTranscript(src, scriptText, onProg) {
+async function aiFixTranscript(src, scriptText, onProg, e = ep) {
   const key = aiKey(); if (!key) throw new Error("先に「設定」でAnthropicのキーを入れて");
-  const e = ep, N = 80, changes = []; let skipped = 0;
+  const N = 80, changes = []; let skipped = 0, done = 0;
   const ctx = `シリーズ: ${e.series || ""}\n回: ${e.no || ""} ${e.title || ""}\n出演: 深井龍之介、楊睿之(ヤンヤン)、樋口聖典\n` + (userDictText.trim() ? `\n決まっている言い換え:\n${userDictText.trim()}\n` : "") + (scriptText ? `\n===== 台本(正しい表記の拠りどころ) =====\n${scriptText.slice(0, 90000)}\n===== 台本ここまで =====\n` : "\n(台本はない。文脈だけで判断する)\n");
-  for (let a = 0; a < src.length; a += N) {
-    onProg(Math.min(a + N, src.length), src.length);
+  const starts = []; for (let a = 0; a < src.length; a += N) starts.push(a);
+  const one = async a => {
     const pre = src.slice(Math.max(0, a - 3), a).map(x => x.t).join(" ");
     const lines = (pre ? `(直前の流れ。直さない: ${pre})\n` : "") + src.slice(a, a + N).map((x, k) => `${a + k}\t${x.t}`).join("\n");
     const out = await aiCall(key, ctx, lines);
@@ -173,8 +173,13 @@ async function aiFixTranscript(src, scriptText, onProg) {
       const d = Math.abs(t.length - src[i].t.length); if (d > 6 && d > src[i].t.length * 0.4) { skipped++; continue; } // 長さが大きく変わる直しは、言い換えの恐れがあるので採らない
       changes.push({ i, from: src[i].t, to: t });
     }
-  }
-  return { changes, skipped };
+    done = Math.min(src.length, done + N); onProg(done, src.length);
+  };
+  onProg(0, src.length);
+  if (starts.length) await one(starts.shift()); // 1つ目を先に通して、台本の読み込みを使い回せるようにする
+  const pool = Array.from({ length: Math.min(3, starts.length) }, async () => { while (starts.length) await one(starts.shift()); });
+  await Promise.all(pool);
+  return { changes: changes.sort((x, y) => x.i - y.i), skipped };
 }
 async function writeSegs(epId, col, list) {
   const CH = 150, old = await getDocs(collection(db, "episodes", epId, col)); let b = writeBatch(db);
@@ -184,8 +189,8 @@ async function writeSegs(epId, col, list) {
 }
 async function rawSegs(epId, col) { const s = await getDocs(query(collection(db, "episodes", epId, col), orderBy("__name__"))); return s.docs.flatMap(d => d.data().segs || []); }
 // 直しを保存する(どのエピソードにも使える)。最初の1回は元の字幕を txOrig に控える
-async function applyTxFix(id, changes) {
-  const e = episodes.find(x => x.id === id) || (ep && ep.id === id ? ep : null); if (!e) throw new Error("エピソードが見つからない");
+async function applyTxFix(id, changes, eHint) {
+  const e = episodes.find(x => x.id === id) || (ep && ep.id === id ? ep : null) || eHint; if (!e) throw new Error("エピソードが見つからない");
   const raw = await rawSegs(id, "transcript"); if (!raw.length) throw new Error("字幕がまだない");
   if (!e.txFixed) await writeSegs(id, "txOrig", raw);
   const next = (e.txFixed ? raw : reseg(raw)).map(x => ({ s: x.s, e: x.e, t: fixText(x.t) })); let n = 0;
@@ -199,10 +204,41 @@ async function aiApply(changes) { return applyTxFix(ep.id, changes); }
 async function revertTx(id) {
   const orig = await rawSegs(id, "txOrig"); if (!orig.length) throw new Error("元の字幕の控えがない");
   await writeSegs(id, "transcript", orig);
-  await updateDoc(doc(db, "episodes", id), { txFixed: false, chunks: Math.ceil(orig.length / 150) });
+  await updateDoc(doc(db, "episodes", id), { txFixed: false, txNoAuto: true, chunks: Math.ceil(orig.length / 150) }); // 戻したものは、もう自動では直さない
   if (ep && ep.id === id) { ep = { ...ep, txFixed: false }; segs = fixTx(orig); }
 }
 async function aiRevert() { return revertTx(ep.id); }
+// 字幕が入ったら、確認なしでAIに直させる(キーが入っている端末だけ)。1本ずつ順番に、裏で進める
+const aiBusy = new Set(); let aiQ = Promise.resolve(), aiQn = 0, aiQd = 0, aiHalt = "";
+const deviceId = (() => { try { let d = sessionStorage.getItem("onsei-dev"); if (!d) { d = Math.random().toString(36).slice(2, 10); sessionStorage.setItem("onsei-dev", d); } return d; } catch (e) { return "x"; } })();
+const seriesScript = sr => { const o = episodes.find(x => x.series === sr && x.scriptUrl); if (o) return o.scriptUrl; try { return localStorage.getItem("onsei-script-" + normName(sr)) || ""; } catch (e) { return ""; } };
+function aiNote(t) { const el = $("#aiNote"); el.textContent = t; el.hidden = !t; }
+function queueAutoFix(id, eHint) {
+  if (!aiKey() || aiBusy.has(id) || !navigator.onLine) return;
+  const e0 = episodes.find(x => x.id === id) || eHint; if (!e0 || e0.txFixed || e0.txNoAuto) return;
+  aiBusy.add(id); aiQn++; aiHalt = "";
+  aiQ = aiQ.then(async () => {
+    const e = episodes.find(x => x.id === id) || eHint;
+    try {
+      if (aiHalt || !e || e.txFixed || e.txNoAuto) return;
+      if (e.txFixing && Date.now() - e.txFixing < 10 * 60 * 1000 && e.txFixingBy !== deviceId) return; // ほかの端末が直している最中
+      await updateDoc(doc(db, "episodes", id), { txFixing: Date.now(), txFixingBy: deviceId });
+      const raw = await rawSegs(id, "transcript"); if (!raw.length) return;
+      let script = ""; const url = e.scriptUrl || seriesScript(e.series), did = docIdOf(url);
+      if (did) { try { script = await (await gdrive(`files/${did}/export?mimeType=text/plain`)).text(); } catch (x) {} }
+      const label = `${e.series || ""} ${e.no || ""}`.trim();
+      const r = await aiFixTranscript(fixTx(raw), script, (a, n) => aiNote(`AIが字幕を直している(${aiQd + 1}/${aiQn}本目) ${label} ${Math.round(a / Math.max(1, n) * 100)}%`), e);
+      await applyTxFix(id, r.changes, e);
+      await updateDoc(doc(db, "episodes", id), { txFixN: r.changes.length, txFixing: 0 }).catch(() => {});
+      if (ep && ep.id === id && view.name === "ep" && !(tab === "tx" && document.getSelection()?.toString())) renderEp();
+    } catch (x) { aiHalt = x.message || String(x); updateDoc(doc(db, "episodes", id), { txFixing: 0 }).catch(() => {}); }
+    finally {
+      aiBusy.delete(id); aiQd++;
+      if (aiQd >= aiQn) { const n = aiQn; aiQn = aiQd = 0; if (aiHalt) { aiNote("AIの字幕直しが止まった: " + aiHalt); setTimeout(() => { if (!aiQn) aiNote(""); }, 12000); } else { aiNote(""); toast(`AIが字幕を直した(${n}本)`); } }
+    }
+  });
+}
+
 // ウルナンムのチャットから字幕を直すための入口(ログイン済みの画面でだけ動く)
 window.onsei = {
   list: () => episodes.map(e => ({ id: e.id, series: e.series, no: e.no, title: e.title, tx: !!e.chunks, fixed: !!e.txFixed, script: e.scriptUrl || "" })),
@@ -223,7 +259,7 @@ function aiPanel() {
      <div class="row" style="margin-top:10px">${st.changes.length ? '<button type="button" class="pri" id="aiSave">この内容で保存</button>' : ""}<button type="button" class="ghost" id="aiCancel">やめる</button><span class="meta" id="aiMsg">${esc(st.msg)}</span></div></div>`;
   }
   return `<div class="card aip"><b>AIで字幕を全部直す</b>
-    <p class="sub">台本と前後の文脈から、人名や用語の聞き間違いを直す。話した言葉そのものは変えない(「はい」「えー」も残す)。直す前に、どこをどう直すかを一覧で見せる。</p>
+    <p class="sub">字幕は、取り込んだときや初めて開いたときに、AIが自動で直す(確認なし)。ここは、台本を足してもう一度直したいときや、元に戻したいときに使う。こちらは保存の前に一覧を見せる。</p>
     ${hasKey ? "" : '<p class="sub" style="color:var(--red);font-weight:700">先に、右上の「設定」→「AIで字幕を直すためのキー」に、Anthropicのキーを入れて。</p>'}
     <label style="margin-top:8px">台本のリンク <span class="hint">Googleドキュメント。空でも動くが、あるほうが正確</span><input id="aiScript" placeholder="https://docs.google.com/document/d/…" value="${esc(sc)}"></label>
     <div class="row" style="margin-top:10px"><button type="button" class="pri" id="aiGo" ${hasKey && !st.busy ? "" : "disabled"}>この回の字幕を直す</button>${ep.txFixed ? '<button type="button" class="sm" id="aiUndo">AIで直す前の字幕に戻す</button>' : ""}<button type="button" class="ghost" id="aiClose">閉じる</button></div>
@@ -433,7 +469,7 @@ async function importCand(onProg) {
     const fileId = c.file ? "local-" + Date.now().toString(36) + Math.random().toString(36).slice(2, 7) : c.driveFileId;
     if (c.file) await idbPut(fileId, c.file);
     const r = await addDoc(collection(db, "episodes"), { series: c.series, no: c.no, title: c.title || "", driveFileId: fileId, driveUrl: c.file ? "" : `https://drive.google.com/file/d/${c.driveFileId}/view`, localOnly: !!c.file, backlogKey: c.backlogKey || "", ver: c.ver || 0, titleProv: !!c.titleProv, srcName: c.fileName, createdAt: Date.now() + i, createdBy: me.email, chunks: 0 });
-    if (c.tx) { try { const t = await (await gdrive(`files/${c.tx.id}?alt=media&supportsAllDrives=true`)).text(); await saveTranscript(r.id, parseTranscript(t, "x.tsv")); } catch (e) {} }
+    if (c.tx) { try { const t = await (await gdrive(`files/${c.tx.id}?alt=media&supportsAllDrives=true`)).text(); await saveTranscript(r.id, parseTranscript(t, "x.tsv")); queueAutoFix(r.id, { id: r.id, series: c.series, no: c.no, title: c.title || "" }); } catch (e) {} }
     c.done = true; c.on = false;
   }
   return list.length;
@@ -495,6 +531,7 @@ async function openEpisode(id) {
   if (!ep) { const d = await getDoc(doc(db, "episodes", id)).catch(() => null); ep = d && d.exists() ? { id, ...d.data() } : { id }; }
   $("#app").innerHTML = `<p class="empty">開いている…</p>`;
   segs = ep.chunks ? await loadTranscript(id).catch(() => []) : [];
+  if (ep.chunks && !ep.txFixed) queueAutoFix(id, ep); // まだ直していない字幕は、開いたときに裏で直す
   unsubItems = onSnapshot(collection(db, "episodes", id, "items"), s => { items = s.docs.map(d => ({ id: d.id, ...d.data() })).sort((a, b) => (a.start || 0) - (b.start || 0)); renderEp(true); });
   $("#player").hidden = false;
   loadAudio();
@@ -643,7 +680,7 @@ function renderTx() {
   const b = $("#tabBody");
   if (!segs.length) {
     b.innerHTML = `<div class="card"><b>文字起こしがまだない。</b><p class="sub">Whisperで作ったファイル(json・srt・vtt・tsv)を読み込む。AIチェックの仕組みが動き出したら、ここには自動で入る。</p><input type="file" id="txFile" accept=".json,.srt,.vtt,.tsv,.txt"></div>`;
-    $("#txFile").onchange = async e => { const f = e.target.files[0]; if (!f) return; try { const s = parseTranscript(await f.text(), f.name); await saveTranscript(ep.id, s); segs = s; renderEp(); } catch (x) { banner("読み込めなかった: " + x.message); } };
+    $("#txFile").onchange = async e => { const f = e.target.files[0]; if (!f) return; try { const s = parseTranscript(await f.text(), f.name); await saveTranscript(ep.id, s); segs = fixTx(s); ep = { ...ep, chunks: 1 }; renderEp(); queueAutoFix(ep.id, ep); } catch (x) { banner("読み込めなかった: " + x.message); } };
     return;
   }
   const fbAt = items.filter(x => x.kind !== "mine");
