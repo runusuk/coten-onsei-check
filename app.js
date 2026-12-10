@@ -25,6 +25,9 @@ const SPEAKERS = ["深井", "ヤンヤン", "樋口"];
 const idb = new Promise((res, rej) => { const r = indexedDB.open("onsei-check", 1); r.onupgradeneeded = () => r.result.createObjectStore("audio"); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
 const idbGet = async k => { const d = await idb; return new Promise(r => { const q = d.transaction("audio").objectStore("audio").get(k); q.onsuccess = () => r(q.result); q.onerror = () => r(null); }); };
 const idbPut = async (k, v) => { const d = await idb; return new Promise((r, j) => { const t = d.transaction("audio", "readwrite"); t.objectStore("audio").put(v, k); t.oncomplete = r; t.onerror = () => j(t.error); }); };
+const idbAll = async () => { const d = await idb; return new Promise(r => { const out = []; const q = d.transaction("audio").objectStore("audio").openCursor(); q.onsuccess = () => { const c = q.result; if (c) { out.push({ k: c.key, size: c.value?.size || 0 }); c.continue(); } else r(out); }; q.onerror = () => r(out); }); };
+let savedKeys = new Set();
+const refreshSaved = async () => { try { savedKeys = new Set((await idbAll()).map(x => x.k)); } catch (e) {} if (view.name === "home" && me) renderHome(); };
 const idbDel = async k => { const d = await idb; return new Promise(r => { const t = d.transaction("audio", "readwrite"); t.objectStore("audio").delete(k); t.oncomplete = r; }); };
 
 /* ---------- ドライブ ---------- */
@@ -97,7 +100,7 @@ onAuthStateChanged(auth, u => {
   if (u && !/@coten\.co\.jp$/i.test(u.email || "")) { signOut(auth); banner("COTENのアカウント(@coten.co.jp)でログインして。"); return; }
   me = u;
   $("#who").innerHTML = u ? `${esc(u.displayName || u.email)} <button class="sm ghost" id="out">ログアウト</button>` : "";
-  if (u) { $("#out").onclick = () => { sessionStorage.removeItem(TOKEN_KEY); signOut(auth); }; startData(); route(); }
+  if (u) { $("#out").onclick = () => { sessionStorage.removeItem(TOKEN_KEY); $("#setDlg").close(); signOut(auth); }; startData(); route(); refreshSaved(); }
   else { if (unsubEps) unsubEps(); renderLogin(); }
 });
 function renderLogin() {
@@ -121,8 +124,7 @@ function renderHome() {
   $("#player").hidden = true;
   const by = {}; episodes.forEach(e => (by[e.series || "(シリーズなし)"] ??= []).push(e));
   $("#app").innerHTML = `<div class="row" style="justify-content:space-between"><h1>エピソード</h1><a class="btn pri" href="#new">＋ 追加</a></div>` +
-    (episodes.length ? Object.entries(by).map(([s, eps]) => `<section class="series"><h2>${esc(s)}</h2>${eps.sort((a, b) => String(a.no).localeCompare(String(b.no), "ja", { numeric: true })).map(e => `<div class="ep" data-id="${esc(e.id)}"><span class="no">${esc(e.no || "")}</span><span>${esc(e.title || "")}<br><span class="meta">${e.duration ? fmt(e.duration) : "長さ不明"}${e.backlogKey ? " ・ " + esc(e.backlogKey) : ""}</span></span><span class="flags">${e.chunks ? '<span class="tag ok">文字起こしあり</span>' : '<span class="tag warn">文字起こしなし</span>'}${e.done ? '<span class="tag">確認済み</span>' : ""}</span></div>`).join("")}</section>`).join("") : `<p class="empty">まだエピソードがない。「＋ 追加」から作って。</p>`);
-  document.querySelectorAll(".ep").forEach(el => el.onclick = () => location.hash = "ep-" + el.dataset.id);
+    (episodes.length ? Object.entries(by).map(([s, eps]) => `<section class="series"><h2>${esc(s)}</h2>${eps.sort((a, b) => String(a.no).localeCompare(String(b.no), "ja", { numeric: true })).map(e => `<a class="ep" href="#ep-${esc(e.id)}"><span class="no">${esc(e.no || "")}</span><span class="epm"><span class="ept">${esc(e.title || "(タイトルなし)")}</span><span class="meta">${e.duration ? fmt(e.duration) : "長さ不明"}${e.backlogKey ? " ・ " + esc(String(e.backlogKey).replace(/^.*-/, "#")) : ""}</span><span class="flags">${e.chunks ? '<span class="tag ok">文字起こしあり</span>' : '<span class="tag warn">文字起こしなし</span>'}${savedKeys.has(e.driveFileId) ? '<span class="tag">端末に保存済み</span>' : ""}${e.done ? '<span class="tag">確認済み</span>' : ""}</span></span><span class="chev" aria-hidden="true">›</span></a>`).join("")}</section>`).join("") : `<p class="empty">まだエピソードがない。「＋ 追加」から作って。</p>`);
 }
 function renderNew() {
   $("#player").hidden = true; view = { name: "new" };
@@ -164,9 +166,11 @@ async function openEpisode(id) {
 }
 function epHeader() {
   const e = episodes.find(x => x.id === ep.id) || ep; ep = e; revSegs = revSegs && revFor === ep.id ? revSegs : null; revFor = ep.id;
-  return `<div class="meta">${esc(e.series || "")}</div><h1>${esc(e.no || "")} ${esc(e.title || "")}</h1>
-  <div class="row"><span class="meta" id="aStat">音源: 準備中</span><button class="sm" id="offBtn">オフライン用に保存</button>${e.backlogKey ? `<a class="btn sm ghost" target="_blank" rel="noopener" href="https://coten.backlog.com/view/${esc(e.backlogKey)}">Backlog</a>` : ""}<a class="btn sm ghost" href="#">一覧へ</a></div>
-  <div class="tabs">${[["tx", "文字起こし"], ["fb", "橋本・AIの指摘"], ["mine", "自分の指示"], ["bulk", "まとめて削除"], ["rev", "修正版チェック"], ["out", "書き出し"]].map(([k, l]) => `<button data-tab="${k}" class="${tab === k ? "on" : ""}">${l}${k === "fb" ? ` (${fbThreads().filter(t => !t.head.decision).length})` : k === "mine" ? ` (${items.filter(i => i.kind === "mine").length})` : ""}</button>`).join("")}</div>`;
+  const TABS = [["tx", "文字起こし", "文字"], ["fb", "橋本・AIの指摘", "指摘"], ["mine", "自分の指示", "指示"], ["bulk", "まとめて削除", "一括"], ["rev", "修正版チェック", "修正版"], ["out", "書き出し", "投稿"]];
+  const cnt = k => k === "fb" ? fbThreads().filter(t => !t.head.decision).length : k === "mine" ? items.filter(i => i.kind === "mine").length : 0;
+  return `<div class="ephead"><a class="back" href="#" aria-label="一覧へ戻る">‹</a><div class="eptitle"><h1>${esc(e.no || "")} ${esc(e.title || "")}</h1><div class="meta">${esc(e.series || "")}${e.backlogKey ? ` ・ <a target="_blank" rel="noopener" href="https://coten.backlog.com/view/${esc(e.backlogKey)}">Backlog</a>` : ""}</div></div></div>
+  <div class="astat meta" id="aStat">音源: 準備中</div>
+  <div class="tabs" role="tablist">${TABS.map(([k, l, sh]) => `<button role="tab" aria-selected="${tab === k}" data-tab="${k}" class="${tab === k ? "on" : ""}"><span class="tl">${l}</span><span class="ts">${sh}</span>${cnt(k) ? `<span class="tc">${cnt(k)}</span>` : ""}</button>`).join("")}</div>`;
 }
 let lastScroll = 0;
 function renderEp(fromSnap) {
@@ -183,7 +187,6 @@ function renderEp(fromSnap) {
 function renderTabsOnly() { const t = document.querySelector(".tabs"); if (!t) return; const tmp = document.createElement("div"); tmp.innerHTML = epHeader(); t.replaceWith(tmp.querySelector(".tabs")); bindHeader(); }
 function bindHeader() {
   document.querySelectorAll("[data-tab]").forEach(b => b.onclick = () => { tab = b.dataset.tab; $("#selPanel").hidden = true; renderEp(); scrollTo(0, 0); });
-  const ob = $("#offBtn"); if (ob) ob.onclick = saveOffline;
 }
 
 /* ---------- 音源 ---------- */
@@ -193,12 +196,21 @@ async function loadAudio() {
   if (audioFor === e.driveFileId && audio.src) return;
   const saved = await idbGet(e.driveFileId);
   offlineHas = !!saved;
-  if (saved) { useBlob(saved, e); setAStat("音源: この端末に保存済み(オフラインでも再生できる)"); return; }
+  if (saved) { useBlob(saved, e); setAStat("音源: 端末に保存済み ✓ ネットがなくても再生できる"); return; }
   if (e.localOnly) { setAStat("音源はほかの端末で読み込まれたファイル。この端末で使うには、ドライブのリンクを登録して"); return; }
-  if (!navigator.onLine) { setAStat("オフラインで、この端末に音源が保存されていない"); return; }
+  if (!navigator.onLine) { setAStat("オフラインで、この端末に音源がまだ保存されていない。ネットにつないで一度開いて"); return; }
   setAStat("音源: ドライブから読み込み中…");
-  try { const b = await driveDownload(e.driveFileId, (g, t) => setAStat(`音源: 読み込み中 ${t ? Math.round(g / t * 100) + "%" : Math.round(g / 1e6) + "MB"}`)); useBlob(b, e); setAStat("音源: 再生できる(オフライン用には未保存)"); window.__lastBlob = b; }
-  catch (x) { setAStat("音源: " + (x.message || "読み込めなかった")); }
+  let b;
+  try { b = await driveDownload(e.driveFileId, (g, t) => setAStat(`音源: 読み込み中 ${t ? Math.round(g / t * 100) + "%" : Math.round(g / 1e6) + "MB"}`)); }
+  catch (x) { setAStat("音源: " + (x.message || "読み込めなかった")); return; }
+  if (ep && ep.id === e.id) useBlob(b, e);
+  // 読み込んだ音源は、そのまま端末に保存する(次からオフラインで再生できる)
+  try {
+    await idbPut(e.driveFileId, b);
+    if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
+    offlineHas = true; savedKeys.add(e.driveFileId);
+    if (ep && ep.id === e.id) setAStat("音源: 端末に保存済み ✓ ネットがなくても再生できる");
+  } catch (x) { if (ep && ep.id === e.id) setAStat("音源: 再生できる。端末への保存はできなかった(空き容量を確かめて)"); }
 }
 function useBlob(b, e) {
   if (audioUrl) URL.revokeObjectURL(audioUrl);
@@ -207,18 +219,23 @@ function useBlob(b, e) {
 }
 function setAStat(t) { audioStat = t; const s = $("#aStat"); if (s) s.textContent = t; }
 let audioStat = "";
-function updateAudioStat() { setAStat(audioStat || "音源: 準備中"); const ob = $("#offBtn"); if (ob) { ob.textContent = offlineHas ? "端末から削除" : "オフライン用に保存"; } }
-async function saveOffline() {
-  const e = ep;
-  if (offlineHas) { await idbDel(e.driveFileId); offlineHas = false; updateAudioStat(); setAStat("音源: 端末から削除した"); return; }
-  try {
-    let b = window.__lastBlob;
-    if (!b) b = await driveDownload(e.driveFileId, (g, t) => setAStat(`保存中 ${t ? Math.round(g / t * 100) + "%" : ""}`));
-    await idbPut(e.driveFileId, b);
-    if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
-    offlineHas = true; updateAudioStat(); setAStat("音源: この端末に保存した(オフラインでも再生できる)");
-  } catch (x) { banner("保存できなかった: " + (x.message || x)); }
+function updateAudioStat() { setAStat(audioStat || "音源: 準備中"); }
+
+/* お知らせ(取り消しつき) */
+let toastT = null;
+function toast(text, undo) {
+  const t = $("#toast"); clearTimeout(toastT);
+  t.innerHTML = `<span class="tt">${esc(text)}</span>${undo ? '<button type="button" class="sm" id="toastUndo">取り消す</button>' : ""}`;
+  t.hidden = false;
+  if (undo) $("#toastUndo").onclick = async () => { t.hidden = true; try { await undo(); } catch (e) {} };
+  toastT = setTimeout(() => { t.hidden = true; }, 5000);
 }
+// 再生バーの高さに合わせて、本文の余白とパネルの位置を決める
+const playerEl = $("#player");
+const syncPlayerH = () => document.documentElement.style.setProperty("--player-h", (playerEl.hidden ? 0 : playerEl.offsetHeight) + "px");
+if ("ResizeObserver" in window) new ResizeObserver(syncPlayerH).observe(playerEl);
+new MutationObserver(syncPlayerH).observe(playerEl, { attributes: true, attributeFilter: ["hidden"] });
+syncPlayerH();
 
 /* 再生バー */
 const pPlay = $("#pPlay");
@@ -227,12 +244,16 @@ $("#pBack").onclick = () => audio.currentTime = Math.max(0, audio.currentTime - 
 $("#pFwd").onclick = () => audio.currentTime = Math.min(audio.duration || 0, audio.currentTime + 5);
 $("#pSeek").oninput = e => { if (audio.duration) audio.currentTime = audio.duration * e.target.value / 1000; };
 $("#pRate").oninput = e => { audio.playbackRate = +e.target.value; $("#pRateV").textContent = (+e.target.value).toFixed(2) + "x"; try { localStorage.setItem("onsei-rate", e.target.value); } catch (x) {} };
+$("#pRateBtn").onclick = () => { const o = $("#speedPop").classList.toggle("open"); $("#pRateBtn").setAttribute("aria-expanded", o); };
+$("#pRate1").onclick = () => { $("#pRate").value = 1; $("#pRate").dispatchEvent(new Event("input")); };
+document.addEventListener("pointerdown", e => { if (!e.target.closest(".speed")) { $("#speedPop").classList.remove("open"); $("#pRateBtn").setAttribute("aria-expanded", "false"); } });
 try { const r = localStorage.getItem("onsei-rate"); if (r) { $("#pRate").value = r; $("#pRateV").textContent = (+r).toFixed(2) + "x"; } } catch (x) {}
-audio.onplay = () => { pPlay.textContent = "❚❚"; if ("mediaSession" in navigator) navigator.mediaSession.playbackState = "playing"; };
-audio.onpause = () => { pPlay.textContent = "▶"; if ("mediaSession" in navigator) navigator.mediaSession.playbackState = "paused"; };
+audio.onloadedmetadata = () => { $("#pDur").textContent = fmt(audio.duration || 0); };
+audio.onplay = () => { pPlay.textContent = "❚❚"; pPlay.setAttribute("aria-label", "止める"); if ("mediaSession" in navigator) navigator.mediaSession.playbackState = "playing"; };
+audio.onpause = () => { pPlay.textContent = "▶"; pPlay.setAttribute("aria-label", "再生"); if ("mediaSession" in navigator) navigator.mediaSession.playbackState = "paused"; };
 audio.ontimeupdate = () => {
   const t = audio.currentTime, d = audio.duration || 0;
-  $("#pTime").textContent = fmt(t) + " / " + fmt(d);
+  $("#pCur").textContent = fmt(t); $("#pDur").textContent = fmt(d);
   if (d) $("#pSeek").value = Math.round(t / d * 1000);
   if (tab === "tx" && segs.length) {
     let i = curSeg; if (i < 0 || !segs[i] || t < segs[i].s || t >= (segs[i + 1]?.s ?? 1e9)) { i = segs.findIndex((s, k) => t >= s.s && t < (segs[k + 1]?.s ?? 1e9)); }
@@ -256,7 +277,7 @@ document.querySelectorAll("[data-mark]").forEach(b => b.onclick = async () => {
   const t = audio.currentTime, kind = b.dataset.mark;
   const note = kind === "メモ" ? prompt2("メモ") : "";
   const label = { "鼻・吸気音": "鼻・吸気音を削除", "ノイズ": "ノイズを削除", "間を詰める": "間を詰める", "音量": "音量を調整", "メモ": "" }[kind];
-  await addItem({ kind: "mine", type: kind, start: Math.max(0, t - 1), end: t + 1, quote: "", speaker: "", instruction: (label + (note ? " " + note : "")).trim() });
+  await addItem({ kind: "mine", type: kind, start: Math.max(0, t - 1), end: t + 1, quote: "", speaker: "", instruction: (fmt(t) + " " + label + (note ? " " + note : "")).trim() });
   b.classList.add("on"); setTimeout(() => b.classList.remove("on"), 400);
 });
 /* 聞きながら範囲を決める: 「ここから」「ここまで」 */
@@ -275,7 +296,7 @@ $("#rTo").onclick = () => {
   rangeFrom = null; $("#rFrom").classList.remove("on"); $("#rFrom").textContent = "ここから";
 };
 function prompt2(label) { try { return window.prompt(label) || ""; } catch (e) { return ""; } }
-async function addItem(d) { await addDoc(collection(db, "episodes", ep.id, "items"), { ...d, by: me.email, createdAt: Date.now() }); }
+async function addItem(d) { const epId = ep.id; const r = await addDoc(collection(db, "episodes", epId, "items"), { ...d, by: me.email, createdAt: Date.now() }); toast("指示に追加: " + String(d.instruction || d.type || "").split("\n")[0].slice(0, 40), () => deleteDoc(doc(db, "episodes", epId, "items", r.id))); return r; }
 
 /* ---------- タブ: 文字起こし ---------- */
 function marksFor(i) { const s = segs[i]; return items.filter(x => x.kind === "mine" && x.quote && x.start < s.e && x.end > s.s); }
@@ -287,12 +308,23 @@ function renderTx() {
     return;
   }
   const fbAt = items.filter(x => x.kind !== "mine");
-  b.innerHTML = `<div class="row" style="justify-content:space-between"><label class="hint" style="margin:0;display:flex;gap:6px;align-items:center"><input type="checkbox" id="follow" checked style="width:auto"> 再生位置に合わせてスクロール</label><span class="meta">文字を選ぶと、カット・差し替えの指示を作れる。時刻を押すとそこから再生。</span></div>
+  b.innerHTML = `<div class="txbar"><span class="meta">${COARSE ? "行を押すと指示を作れる(長押しで一部だけ選べる)。時刻を押すとそこから再生。" : "文字を選ぶと、カット・差し替えの指示を作れる。時刻を押すとそこから再生。"}</span><label class="follow"><input type="checkbox" id="follow" ${followOn ? "checked" : ""}> 再生に合わせて動かす</label></div>
   <div class="tx" id="tx">${segs.map((s, i) => { const ms = marksFor(i); let x = esc(s.t); ms.forEach(m => { const q = esc(m.quote); if (q && x.includes(q)) x = x.replace(q, `<mark>${q}</mark>`); }); const fs = fbAt.filter(f => (f.start || 0) >= s.s && (f.start || 0) < (segs[i + 1] ? segs[i + 1].s : Infinity)); const bd = [...new Set(fs.map(f => f.kind))].map(k => `<span class="tag who-${k}">${WHO[k] || "他"}</span>`).join(""); return `<div class="seg${ms.length ? " has" : ""}" data-i="${i}"><span class="t" data-seek="${s.s}">${fmt(s.s)}</span><span class="x">${x}</span>${bd ? `<span class="fbb" data-gofb title="指摘を見る">${bd}</span>` : ""}</div>`; }).join("")}</div>`;
   b.querySelectorAll("[data-gofb]").forEach(el => el.onclick = () => { tab = "fb"; renderEp(); });
   b.querySelectorAll("[data-seek]").forEach(el => el.onclick = () => { seek(+el.dataset.seek); audio.play().catch(() => {}); });
+  $("#follow").onchange = e => { followOn = e.target.checked; };
+  // iPhoneなど指で使う端末: 行を押すと、その行全体を対象にする
+  if (COARSE) b.querySelectorAll(".seg .x").forEach(el => el.onclick = () => {
+    if (document.getSelection()?.toString()) return;
+    const i = +el.parentElement.dataset.i, sg = segs[i]; if (!sg) return;
+    document.querySelector(".seg.sel")?.classList.remove("sel"); el.parentElement.classList.add("sel");
+    selInfo = { start: sg.s, end: sg.e, quote: sg.t.slice(0, 200), i1: i, i2: i };
+    $("#selQ").innerHTML = `<b>${fmt(sg.s)}〜${fmt(sg.e)}</b> 「${esc(selInfo.quote)}」`; $("#selPanel").hidden = false;
+  });
   curSeg = -1;
 }
+const COARSE = matchMedia("(pointer: coarse)").matches;
+let followOn = true;
 // 選択 → パネル
 let selInfo = null;
 function readSelection() {
@@ -316,7 +348,8 @@ document.addEventListener("touchend", () => setTimeout(onSel, 250));
 document.addEventListener("selectionchange", () => { clearTimeout(window.__selT); window.__selT = setTimeout(onSel, 600); });
 $("#selPanel").querySelectorAll("[data-act]").forEach(b => b.onclick = async () => {
   const act = b.dataset.act; const p = $("#selPanel");
-  if (act === "閉じる" || !selInfo) { p.hidden = true; document.getSelection()?.removeAllRanges(); return; }
+  document.querySelector(".seg.sel")?.classList.remove("sel");
+  if (act === "閉じる" || !selInfo) { p.hidden = true; document.getSelection()?.removeAllRanges(); selInfo = null; return; }
   const spk = $("#selSpk").value; try { localStorage.setItem("onsei-spk", spk); } catch (x) {}
   const s = selInfo, range = `${fmt(s.start)}${s.end - s.start > 3 ? "-" + fmt(s.end) : ""}`, who = spk ? `${spk}「${s.quote}」` : `「${s.quote}」`;
   let instruction = "";
@@ -557,7 +590,14 @@ function applyTheme(t) {
   document.querySelectorAll("#themeRow [data-theme]").forEach(b => b.classList.toggle("on", b.dataset.theme === (t || "auto")));
 }
 function curTheme() { try { return localStorage.getItem("onsei-theme") || "auto"; } catch (e) { return "auto"; } }
-$("#setBtn").onclick = () => { applyTheme(curTheme()); $("#setDlg").showModal(); };
+async function renderSaved() {
+  const el = $("#savedList"); let all = []; try { all = await idbAll(); } catch (e) {}
+  savedKeys = new Set(all.map(x => x.k));
+  const mb = n => (n / 1048576).toFixed(n > 10485760 ? 0 : 1) + "MB";
+  el.innerHTML = all.length ? all.map(x => { const e = episodes.find(y => y.driveFileId === x.k); return `<div class="srow"><span>${e ? esc(`${e.series || ""} ${e.no || ""}`.trim()) : "(一覧にないエピソード)"} <span class="meta">${mb(x.size)}</span></span><button type="button" class="sm ghost" data-rm="${esc(x.k)}">端末から消す</button></div>`; }).join("") + `<div class="meta">合計 ${mb(all.reduce((a, x) => a + x.size, 0))}</div>` : '<span class="meta">まだ保存された音源はない。</span>';
+  el.querySelectorAll("[data-rm]").forEach(b => b.onclick = async () => { await idbDel(b.dataset.rm); if (ep && ep.driveFileId === b.dataset.rm) { offlineHas = false; setAStat("音源: 端末から消した(いまは再生できる。次に開くとまた保存される)"); } await renderSaved(); if (view.name === "home") renderHome(); });
+}
+$("#setBtn").onclick = () => { applyTheme(curTheme()); renderSaved(); $("#setDlg").showModal(); };
 $("#setClose").onclick = () => $("#setDlg").close();
 document.querySelectorAll("#themeRow [data-theme]").forEach(b => b.onclick = () => { try { localStorage.setItem("onsei-theme", b.dataset.theme); } catch (e) {} applyTheme(b.dataset.theme); });
 matchMedia("(prefers-color-scheme: dark)").addEventListener?.("change", () => applyTheme(curTheme()));

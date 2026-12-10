@@ -99,3 +99,94 @@ pre.out{white-space:pre-wrap;background:var(--card);border:1px solid var(--line)
 .dlg::backdrop{background:rgba(0,0,0,.5)}
 .dlg h2{margin:0 0 8px;font-size:18px}
 #setBtn{margin-left:8px}
+
+/* ===== v10: iPhoneを主に想定した見直し ===== */
+:root{--top-h:54px;--player-h:0px}
+body{padding-bottom:calc(var(--player-h) + 24px)}
+button,.btn,a.ep,.chip,select,input[type=range],input[type=checkbox]{touch-action:manipulation}
+button:active,.btn:active{opacity:.6}
+:focus-visible{outline:2px solid var(--ai);outline-offset:2px}
+/* ヘッダー: 1行に収める */
+.top{height:calc(var(--top-h) + env(safe-area-inset-top));padding:env(safe-area-inset-top) 12px 0;gap:8px}
+.brand{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#setBtn{margin-left:0;flex:none}
+.net{flex:none}
+/* 一覧 */
+a.ep{color:inherit;text-decoration:none;display:grid;grid-template-columns:auto 1fr auto;gap:12px;align-items:center;padding:12px 4px;min-height:64px}
+.ep .no{min-width:2.4em}
+.epm{display:flex;flex-direction:column;gap:2px}
+.ept{font-weight:700;line-height:1.4}
+.ep .flags{margin:2px 0 0;justify-content:flex-start}
+.chev{color:var(--mute);font-size:22px}
+/* エピソードの見出し */
+.ephead{display:flex;gap:4px;align-items:center}
+.back{flex:none;width:44px;height:44px;display:flex;align-items:center;justify-content:center;font-size:30px;line-height:1;color:var(--ink);text-decoration:none;margin-left:-10px}
+.eptitle h1{font-size:clamp(19px,3.4vw,28px);margin:0;line-height:1.3}
+.eptitle a{color:inherit}
+.astat{margin:4px 0 0}
+/* タブ: 6つを同じ幅で並べ、隠れるタブを作らない */
+.tabs{display:grid;grid-template-columns:repeat(6,1fr);gap:0;overflow:visible;top:calc(var(--top-h) + env(safe-area-inset-top));margin:10px 0}
+.tabs button{min-height:44px;padding:0 2px;font-size:13px;gap:3px;border-radius:6px 6px 0 0}
+.tabs .tl{display:none}
+.tabs .tc{font-size:11px;font-weight:800;background:var(--red);color:#fff;border-radius:999px;min-width:17px;height:17px;display:inline-flex;align-items:center;justify-content:center;padding:0 4px}
+@media(min-width:760px){.tabs .tl{display:inline}.tabs .ts{display:none}.tabs button{font-size:14px}}
+/* 文字起こし */
+.txbar{display:flex;gap:10px;align-items:flex-start;justify-content:space-between;margin-bottom:6px}
+.txbar .meta{font-size:13px;line-height:1.5}
+.follow{flex:none;display:flex;gap:6px;align-items:center;margin:0;font-size:13px;font-weight:400;white-space:nowrap;min-height:32px}
+.follow input{width:18px;height:18px;padding:0}
+.seg{padding:5px 4px}
+.seg .t{min-height:32px;padding:6px 6px 0 0}
+.seg.sel{outline:2px solid var(--red);outline-offset:-2px}
+/* 再生バー: つまみ → 再生 → 記録 の3段 */
+.player{padding:6px max(12px,env(safe-area-inset-left)) calc(6px + env(safe-area-inset-bottom)) max(12px,env(safe-area-inset-right))}
+.prow{flex-wrap:nowrap}
+.seekrow{gap:8px}
+.ptime{font-size:12px;color:var(--mute);min-width:2.8em}
+#pDur{text-align:right}
+#pSeek{flex:1 1 auto;height:28px;margin:0}
+.ctl{justify-content:center;gap:10px;position:relative}
+.pb{min-width:56px;min-height:48px}
+.pb.play{min-width:84px;font-size:22px}
+.speed{position:absolute;right:0;top:0;margin:0;display:block;flex:none}
+#pRateBtn{flex-direction:column;gap:0;line-height:1.15;min-width:60px;border-width:1px;border-color:var(--line);font-size:14px}
+#pRateBtn .spl{font-size:10px;font-weight:400;color:var(--mute)}
+.speedpop{display:none;position:absolute;right:0;bottom:calc(100% + 8px);width:min(86vw,340px);background:var(--bg);border:1.5px solid var(--ink);border-radius:12px;padding:12px;gap:10px;align-items:center;box-shadow:0 8px 30px rgba(0,0,0,.25)}
+.speedpop.open{display:flex}
+.speedpop input{flex:1;padding:0;border:0;height:32px;accent-color:var(--ink)}
+.marks{flex-wrap:nowrap;overflow-x:auto;margin:6px auto 0;max-width:1100px;padding-bottom:2px;scrollbar-width:none;-webkit-overflow-scrolling:touch}
+.marks::-webkit-scrollbar{display:none}
+.marks button{flex:none;min-height:40px}
+.marks .sep{flex:none;width:1px;background:var(--line);margin:4px 2px}
+/* 選択パネル・お知らせは再生バーのすぐ上 */
+.selpanel{bottom:calc(var(--player-h) + 8px)}
+.selrow{display:grid;grid-template-columns:repeat(3,1fr)}
+.selrow select,.selrow button{width:100%;min-height:44px;padding:0 6px;font-size:14px}
+@media(min-width:760px){.selrow{display:flex}.selrow select,.selrow button{width:auto;padding:0 14px}}
+.toast{position:fixed;left:8px;right:8px;bottom:calc(var(--player-h) + 8px);max-width:560px;margin:0 auto;background:var(--ink);color:var(--bg);border-radius:10px;padding:8px 8px 8px 14px;z-index:12;display:flex;gap:10px;align-items:center;font-size:14px;box-shadow:0 8px 30px rgba(0,0,0,.25)}
+.toast[hidden]{display:none}
+.toast .tt{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.toast button{background:var(--ink);color:var(--bg);border-color:var(--bg);flex:none;min-height:40px}
+.selpanel:not([hidden]) ~ .toast{display:none}
+/* 設定 */
+.dlg{max-height:86vh;overflow:auto}
+.dlg .lbl{margin-top:16px}
+.saved{display:flex;flex-direction:column;gap:6px;margin:6px 0}
+.srow{display:flex;gap:8px;align-items:center;justify-content:space-between}
+.who{font-size:14px;color:var(--ink);justify-content:space-between}
+/* 指で使う端末: 押す所は44px以上、入力は16px(拡大されない) */
+@media(pointer:coarse){
+  button.sm,.chip,.marks button{min-height:44px}
+  .chip{padding:0 14px;font-size:14px}
+  .resel select,.item .dec input,select{min-height:44px;font-size:16px}
+  .item .dec button{flex:1 1 0;min-width:72px}
+  .item .dec input{flex:1 1 100%}
+}
+@media(max-width:600px){h1{font-size:22px}.card{padding:10px 12px}.item{padding:10px}}
+@media(min-width:760px){.speed{position:static;display:flex;align-items:center;gap:8px;margin-left:12px}.speedpop{display:flex;position:static;width:260px;border:0;padding:0;box-shadow:none}#pRateBtn{pointer-events:none}.ctl{justify-content:flex-start}.marks{flex-wrap:wrap}}
+.txbar .meta{flex:1 1 0}
+html,body{overflow-x:clip}
+.selhead{display:flex;gap:8px;align-items:flex-start;margin-bottom:8px}
+.selhead .selq{flex:1;margin:0}
+.selx{flex:none;min-width:44px;min-height:44px;padding:0;font-size:20px;margin:-4px -4px 0 0}
+.selrow button{white-space:normal;line-height:1.2}

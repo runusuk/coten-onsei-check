@@ -15,8 +15,7 @@
 <header class="top">
   <a class="brand" href="#">COTEN 音声チェック</a>
   <span id="net" class="net"></span>
-  <span id="who" class="who"></span>
-  <button id="setBtn" class="sm ghost" type="button" aria-label="設定">設定</button>
+  <button id="setBtn" class="sm ghost" type="button">設定</button>
 </header>
 <dialog id="setDlg" class="dlg">
   <h2>設定</h2>
@@ -27,6 +26,11 @@
     <button type="button" class="sm" data-theme="dark">ダーク(黒)</button>
   </div>
   <p class="hint">この端末だけに保存される。Mac・Windows・iPhoneで別々に選べる。</p>
+  <p class="lbl">この端末に保存した音源</p>
+  <div id="savedList" class="saved"></div>
+  <p class="hint">エピソードを開くと、音源は自動でこの端末に保存され、次からはネットがなくても再生できる。iPhoneは、このアプリを1週間ほど開かないと保存分を消すことがある。そのときは、ネットにつないで開き直せばまた保存される。</p>
+  <p class="lbl">アカウント</p>
+  <div id="who" class="who row"></div>
   <div class="row" style="justify-content:flex-end"><button type="button" class="pri sm" id="setClose">閉じる</button></div>
 </dialog>
 <div id="banner" class="banner" role="status"></div>
@@ -34,31 +38,40 @@
 
 <!-- 再生バー(エピソード画面だけで表示) -->
 <div id="player" class="player" hidden>
-  <div class="prow">
+  <div class="prow seekrow">
+    <span id="pCur" class="ptime">0:00</span>
+    <input id="pSeek" type="range" min="0" max="1000" value="0" aria-label="再生位置">
+    <span id="pDur" class="ptime">0:00</span>
+  </div>
+  <div class="prow ctl">
     <button id="pBack" class="pb" aria-label="5秒戻る">−5</button>
     <button id="pPlay" class="pb play" aria-label="再生">▶</button>
     <button id="pFwd" class="pb" aria-label="5秒進む">+5</button>
-    <span id="pTime" class="ptime">0:00 / 0:00</span>
-    <input id="pSeek" type="range" min="0" max="1000" value="0" aria-label="再生位置">
-  </div>
-  <div class="prow">
-    <label class="speed">速さ <input id="pRate" type="range" min="1" max="2" step="0.05" value="1"> <b id="pRateV">1.00x</b></label>
-    <div class="marks">
-      <button id="rFrom">ここから</button>
-      <button id="rTo">ここまで</button>
-      <button data-mark="鼻・吸気音">鼻・吸気音</button>
-      <button data-mark="ノイズ">ノイズ</button>
-      <button data-mark="間を詰める">間</button>
-      <button data-mark="音量">音量</button>
-      <button data-mark="メモ">メモ</button>
+    <div class="speed">
+      <button id="pRateBtn" class="pb" type="button" aria-expanded="false" aria-controls="speedPop"><span class="spl">速さ</span><b id="pRateV">1.00x</b></button>
+      <div class="speedpop" id="speedPop">
+        <input id="pRate" type="range" min="1" max="2" step="0.05" value="1" aria-label="再生の速さ">
+        <button id="pRate1" class="sm" type="button">1.0xに戻す</button>
+      </div>
     </div>
+  </div>
+  <div class="marks" role="group" aria-label="聞きながら記録">
+    <button id="rFrom">ここから</button>
+    <button id="rTo">ここまで</button>
+    <span class="sep" aria-hidden="true"></span>
+    <button data-mark="鼻・吸気音">鼻・吸気音</button>
+    <button data-mark="ノイズ">ノイズ</button>
+    <button data-mark="間を詰める">間</button>
+    <button data-mark="音量">音量</button>
+    <button data-mark="メモ">メモ</button>
   </div>
   <audio id="audio" preload="auto"></audio>
 </div>
+<div id="toast" class="toast" role="status" hidden></div>
 
 <!-- 選択したときの指示パネル -->
 <div id="selPanel" class="selpanel" hidden>
-  <div class="selq" id="selQ"></div>
+  <div class="selhead"><div class="selq" id="selQ"></div><button data-act="閉じる" class="ghost selx" aria-label="閉じる">×</button></div>
   <div class="selrow">
     <select id="selSpk" aria-label="話者"><option>深井</option><option>ヤンヤン</option><option>樋口</option><option value="">(話者なし)</option></select>
     <button data-act="削除" class="pri">削除</button>
@@ -66,7 +79,6 @@
     <button data-act="言い直し">言い直しの前を削除</button>
     <button data-act="差し替え">差し替え</button>
     <button data-act="メモ">メモ</button>
-    <button data-act="閉じる" class="ghost">×</button>
   </div>
 </div>
 
