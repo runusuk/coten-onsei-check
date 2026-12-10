@@ -99,7 +99,7 @@ a.ep{color:inherit;text-decoration:none;display:grid;grid-template-columns:auto 
 .txbar .meta{flex:1 1 0;font-size:12px;line-height:1.5}
 .follow{flex:none;display:flex;gap:6px;align-items:center;margin:0;font-size:12px;font-weight:700;color:var(--mute);white-space:nowrap;min-height:32px}
 .follow input{width:18px;height:18px;padding:0}
-.tx{font-size:19px;line-height:1.7;font-weight:700;letter-spacing:.01em}
+.tx{font-size:var(--tx-size,19px);line-height:1.7;font-weight:700;letter-spacing:.01em}
 .seg{display:flex;gap:10px;padding:7px 8px;border-radius:10px;margin:0 -8px;transition:color .2s}
 .seg .t{font-size:11px;font-weight:500;color:var(--mute);font-variant-numeric:tabular-nums;min-width:3.2em;min-height:32px;padding:9px 0 0;cursor:pointer;user-select:none;-webkit-user-select:none}
 .seg .x{flex:1;user-select:text;-webkit-user-select:text}
@@ -174,7 +174,7 @@ input[type=range]::-moz-range-thumb{width:16px;height:16px;border-radius:50%;bac
 .toast[hidden]{display:none}
 .toast .tt{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .toast button{background:color-mix(in srgb,var(--bg) 18%,transparent);color:var(--bg);flex:none;min-height:40px}
-.selpanel:not([hidden]) ~ .toast{display:none}
+.selpanel:not([hidden]) ~ .toast{bottom:auto;top:calc(var(--top-h) + env(safe-area-inset-top) + 8px)}
 
 /* 設定 */
 .dlg{border:0;border-radius:22px;background:var(--bg);color:var(--ink);padding:20px;max-width:min(92vw,440px);width:100%;max-height:86vh;overflow:auto;box-shadow:0 20px 60px rgba(0,0,0,.35)}
@@ -197,7 +197,7 @@ input[type=range]::-moz-range-thumb{width:16px;height:16px;border-radius:50%;bac
 /* 広い画面 */
 @media(min-width:760px){
   .tabs .tl{display:inline}.tabs .ts{display:none}.tabs button{font-size:14px}
-  .tx{font-size:20px}
+  .tx{font-size:calc(var(--tx-size,19px) + 1px)}
   .selrow{display:flex}.selrow select,.selrow button{width:auto;padding:0 16px}
   .ctl{justify-content:flex-start}
   .speed{position:static;display:flex;align-items:center;gap:10px;margin-left:8px}
@@ -331,3 +331,38 @@ html[data-plain] .tx .seg.hasc{box-shadow:inset 3px 0 0 var(--ink)}
 html[data-plain] .tx .seg.has.hasc{box-shadow:inset 3px 0 0 var(--red)}
 html[data-plain] .tx .seg mark.c{background:var(--soft2);color:inherit;text-decoration:none}
 @media(min-width:760px){.pb.cmt{position:static;order:9;margin-left:12px}}
+
+/* 字幕の道具(検索・試聴・AI) */
+.txbar{flex-direction:column;align-items:stretch;gap:8px}
+.txbar .meta{flex:none}
+.txsearch{display:flex;gap:6px;align-items:center}
+.txsearch input{flex:1;min-height:40px;padding:6px 12px}
+.txsearch .meta{white-space:nowrap;font-variant-numeric:tabular-nums}
+.txsearch button[hidden]{display:none}
+.txtools{justify-content:flex-start;width:100%}
+.seg .hit{background:#ffe066;color:#15171c;border-radius:3px}
+.seg.qcur{outline:2px solid #ffe066;outline-offset:-2px}
+@media(max-width:600px){.txtools{justify-content:flex-start}}
+/* パネルの中の、入れてある指示 */
+.selexist{max-height:32vh;overflow:auto;margin-bottom:10px;padding-bottom:8px;border-bottom:1px solid var(--line)}
+.selexist[hidden]{display:none}
+.selexist .lbl{margin:0 0 6px;color:var(--mute)}
+.exi{display:flex;gap:6px;align-items:flex-start;margin-bottom:6px}
+.exi .tag{flex:none;margin-top:10px}
+.exi textarea{flex:1;min-height:44px;font-size:14px;padding:8px 10px;resize:none}
+.exi button{flex:none}
+/* コメントの候補 */
+.cmtchips{display:flex;gap:6px;overflow-x:auto;margin-top:8px;scrollbar-width:none;-webkit-overflow-scrolling:touch}
+.cmtchips::-webkit-scrollbar{display:none}
+.cmtchips[hidden]{display:none}
+.cmtchips .chip{flex:none;font-weight:500}
+.cmtchips .chip.del{background:color-mix(in srgb,var(--red) 16%,transparent);color:var(--red)}
+.cmtchips .chip.ghost{background:transparent;color:var(--mute)}
+
+/* 一覧の状態・次の回・差し替えの知らせ */
+.tag.st{font-size:12px;padding:5px 8px}
+.sersum{margin:0 0 2px;font-size:12px}
+.ttlrow{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:8px 0 0}
+.eptitle{flex:1}
+.nextep{flex:none;font-size:13px;font-weight:700;color:var(--acc);text-decoration:none;white-space:nowrap;padding:12px 0 12px 8px}
+.stale{margin:8px 0 0;padding:8px 12px;border-radius:12px;background:color-mix(in srgb,var(--warn) 16%,transparent);font-size:13px;line-height:1.6}

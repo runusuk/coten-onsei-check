@@ -9,7 +9,7 @@
 <link rel="icon" href="icon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="icon.svg">
 <link rel="stylesheet" href="style.css">
-<script>try{var t=localStorage.getItem("onsei-theme");if(t==="light"||t==="dark")document.documentElement.style.colorScheme=t;var h=localStorage.getItem("onsei-hue");if(h==="white"){document.documentElement.setAttribute("data-plain","")}else if(h){document.documentElement.style.setProperty("--h",h==="mono"?"0":h);document.documentElement.style.setProperty("--cm",h==="mono"?"0":"1")}}catch(e){}</script>
+<script>try{var t=localStorage.getItem("onsei-theme");if(t==="light"||t==="dark")document.documentElement.style.colorScheme=t;var z={s:"16px",m:"19px",l:"23px"}[localStorage.getItem("onsei-txsize")];if(z)document.documentElement.style.setProperty("--tx-size",z);var h=localStorage.getItem("onsei-hue");if(h==="white"){document.documentElement.setAttribute("data-plain","")}else if(h){document.documentElement.style.setProperty("--h",h==="mono"?"0":h);document.documentElement.style.setProperty("--cm",h==="mono"?"0":"1")}}catch(e){}</script>
 </head>
 <body>
 <header class="top">
@@ -24,6 +24,12 @@
     <button type="button" class="sm" data-theme="auto">端末に合わせる</button>
     <button type="button" class="sm" data-theme="light">ライト(白)</button>
     <button type="button" class="sm" data-theme="dark">ダーク(黒)</button>
+  </div>
+  <p class="lbl">字幕の文字の大きさ</p>
+  <div class="row" id="sizeRow">
+    <button type="button" class="sm" data-size="s">小</button>
+    <button type="button" class="sm" data-size="m">中</button>
+    <button type="button" class="sm" data-size="l">大</button>
   </div>
   <p class="lbl">テーマの色</p>
   <div class="swatches" id="hueRow">
@@ -95,12 +101,14 @@
   <div class="cmtq"><button type="button" class="sm" id="cmtPrev">‹ 前の発言</button><button type="button" class="sm" id="cmtNext">次の発言 ›</button></div>
   <div id="cmtQ" class="selq"></div>
   <textarea id="cmtText" placeholder="コメントを書く" rows="3"></textarea>
+  <div id="cmtChips" class="cmtchips" hidden></div>
   <div class="cmtfoot"><label class="follow"><input type="checkbox" id="cmtResume" checked> 記録したら続きを再生</label><button type="button" class="pri" id="cmtSave">記録</button></div>
 </div>
 
 <!-- 選択したときの指示パネル -->
 <div id="selPanel" class="selpanel" hidden>
   <div class="selhead"><div class="selq" id="selQ"></div><button data-act="閉じる" class="ghost selx" aria-label="閉じる">×</button></div>
+  <div id="selExisting" class="selexist" hidden></div>
   <div class="selrow">
     <select id="selSpk" aria-label="話者"><option>深井</option><option>ヤンヤン</option><option>樋口</option><option value="">(話者なし)</option></select>
     <button data-act="削除" class="pri">削除</button>

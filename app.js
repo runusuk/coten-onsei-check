@@ -34,7 +34,7 @@ const idbDel = async k => { const d = await idb; return new Promise(r => { const
 const TOKEN_KEY = "onsei-drive-token";
 let driveToken = null;
 try { const t = JSON.parse(sessionStorage.getItem(TOKEN_KEY) || "null"); if (t && t.exp > Date.now()) driveToken = t.v; } catch (e) {}
-function setToken(v) { driveToken = v; try { sessionStorage.setItem(TOKEN_KEY, JSON.stringify({ v, exp: Date.now() + 50 * 60 * 1000 })); } catch (e) {} }
+function setToken(v) { driveToken = v; try { sessionStorage.setItem(TOKEN_KEY, JSON.stringify({ v, exp: Date.now() + 50 * 60 * 1000 })); } catch (e) {} try { titlesSoon(); } catch (e) {} }
 async function connectDrive() { const r = await signInWithPopup(auth, provider); const c = GoogleAuthProvider.credentialFromResult(r); if (c && c.accessToken) setToken(c.accessToken); return driveToken; }
 const driveIdOf = u => { const m = String(u || "").match(/\/d\/([A-Za-z0-9_-]{20,})/) || String(u || "").match(/[?&]id=([A-Za-z0-9_-]{20,})/); return m ? m[1] : (/^[A-Za-z0-9_-]{25,}$/.test(String(u || "").trim()) ? String(u).trim() : null); };
 async function driveDownload(fileId, onProg) {
@@ -313,6 +313,7 @@ function renderLogin() {
 }
 function startData() {
   if (unsubEps) return;
+  getDoc(doc(db, "progress", me.email)).then(d => { if (d.exists()) { posCloud = d.data() || {}; if (view.name === "home") renderHome(); } }).catch(() => {});
   getDoc(doc(db, "config", "txdict")).then(d => { if (d.exists()) { setUserDict(d.data().rules); if (view.name === "ep" && ep) loadTranscript(ep.id).then(x => { segs = x; renderEp(); }).catch(() => {}); } }).catch(() => {});
   unsubEps = onSnapshot(query(collection(db, "episodes"), orderBy("createdAt", "desc")), s => { episodes = s.docs.map(d => ({ id: d.id, ...d.data() })); if (view.name === "home") renderHome(); }, e => banner("データを読めなかった(" + e.code + ")"));
 }
@@ -336,18 +337,24 @@ async function deleteEpisode(id) {
   // 端末に保存した音源も消す(ほかのエピソードが同じ音源を使っていなければ)
   if (e && e.driveFileId && !episodes.some(x => x.id !== id && !pick.has(x.id) && x.driveFileId === e.driveFileId)) { try { await idbDel(e.driveFileId); savedKeys.delete(e.driveFileId); } catch (x) {} }
 }
+// 一覧に出す各回の状態
+function epStatus(e) { const h = heardOf(e.id); if (e.done) return ["確認済み", "ok"]; if (e.postedAt) return ["投稿済み", "who-ai"]; if ((e.mineN || 0) > 0) return [`指示あり ${e.mineN}`, "org"]; if (h && h.max > 5) return ["聞いている途中", "warn"]; return ["未着手", ""]; }
+const statusSum = eps => { const c = {}; eps.forEach(e => { const k = epStatus(e)[0].replace(/\s\d+$/, ""); c[k] = (c[k] || 0) + 1; }); return ["確認済み", "投稿済み", "指示あり", "聞いている途中", "未着手"].filter(k => c[k]).map(k => `${k} ${c[k]}`).join("　"); };
 function renderHome() {
   $("#player").hidden = true;
   if (!episodes.length) editMode = false;
   [...pick].forEach(id => { if (!episodes.some(e => e.id === id)) pick.delete(id); });
   const by = {}; episodes.forEach(e => (by[e.series || "(シリーズなし)"] ??= []).push(e));
-  const row = e => { const inner = `<span class="no">${esc(e.no || "")}</span><span class="epm"><span class="ept">${esc(e.title || "(タイトルなし)")}</span><span class="meta">${e.duration ? fmt(e.duration) : "長さ不明"}${e.backlogKey ? " ・ " + esc(String(e.backlogKey).replace(/^.*-/, "#")) : ""}</span><span class="flags">${e.chunks ? '<span class="tag ok">文字起こしあり</span>' : '<span class="tag warn">文字起こしなし</span>'}${e.ver ? `<span class="tag">第${e.ver}版</span>` : ""}${e.titleProv ? '<span class="tag org">題名は案</span>' : ""}${savedKeys.has(e.driveFileId) ? '<span class="tag">端末に保存済み</span>' : ""}${e.done ? '<span class="tag">確認済み</span>' : ""}</span></span>`;
+  const row = e => { const st = epStatus(e), h = heardOf(e.id), heard = h && h.max > 5 ? (h.max >= h.d - 10 ? "聞き終わった" : Math.round(h.max / h.d * 100) + "%まで聞いた") : "";
+    const inner = `<span class="no">${esc(e.no || "")}</span><span class="epm"><span class="ept">${esc(e.title || "(タイトルなし)")}</span><span class="meta">${[e.duration ? fmt(e.duration) : "", heard, e.backlogKey ? "Backlog " + esc(String(e.backlogKey).replace(/^.*-/, "#")) : ""].filter(Boolean).join("　")}</span><span class="flags"><span class="tag st ${st[1]}">${esc(st[0])}</span>${e.fbPending ? `<span class="tag">未判断の指摘 ${e.fbPending}</span>` : ""}${e.chunks ? "" : '<span class="tag warn">文字起こしなし</span>'}${e.ver ? `<span class="tag">第${e.ver}版</span>` : ""}${e.titleProv ? '<span class="tag org">題名は案</span>' : ""}${savedKeys.has(e.driveFileId) ? '<span class="tag">端末に保存済み</span>' : ""}</span></span>`;
     return editMode ? `<label class="ep pickrow"><input type="checkbox" data-pick="${esc(e.id)}" ${pick.has(e.id) ? "checked" : ""}>${inner}</label>` : `<a class="ep" href="#ep-${esc(e.id)}">${inner}<span class="chev" aria-hidden="true">›</span></a>`; };
   $("#app").innerHTML = `<div class="row" style="justify-content:space-between"><h1>エピソード</h1><span class="row">${episodes.length ? `<button type="button" class="ghost" id="editBtn">${editMode ? "やめる" : "選んで削除"}</button>` : ""}${editMode ? "" : '<a class="btn pri" href="#new">＋ 追加</a>'}</span></div>` +
+    (!editMode && episodes.some(e => e.titleProv || !e.title) ? `<p class="meta ttlrow">題名がまだ案か空の回がある。<button type="button" class="sm" id="ttlBtn">最新の題名を取り込む</button></p>` : "") +
     (editMode ? `<p class="meta">消したいエピソードにチェックを入れる。消えるのは、このアプリの中の登録・文字起こし・指摘・指示と、端末に保存した音源。ドライブにある元の音源ファイルは消えない。</p><div class="row"><button type="button" class="sm" id="pickAll">${episodes.every(e => pick.has(e.id)) ? "全部外す" : `全部選ぶ(${episodes.length}本)`}</button></div>` : "") +
-    (episodes.length ? Object.entries(by).map(([s, eps]) => `<section class="series"><div class="row" style="justify-content:space-between"><h2>${esc(s)}</h2>${editMode ? `<button type="button" class="sm ghost" data-all="${esc(s)}">このシリーズを全部選ぶ</button>` : ""}</div>${eps.sort((a, b) => String(a.no).localeCompare(String(b.no), "ja", { numeric: true })).map(row).join("")}</section>`).join("") : `<p class="empty">まだエピソードがない。「＋ 追加」から作って。</p>`) +
+    (episodes.length ? Object.entries(by).map(([s, eps]) => `<section class="series"><div class="row" style="justify-content:space-between"><h2>${esc(s)}</h2>${editMode ? `<button type="button" class="sm ghost" data-all="${esc(s)}">このシリーズを全部選ぶ</button>` : ""}</div><div class="meta sersum">${statusSum(eps)}</div>${eps.sort((a, b) => String(a.no).localeCompare(String(b.no), "ja", { numeric: true })).map(row).join("")}</section>`).join("") : `<p class="empty">まだエピソードがない。「＋ 追加」から作って。</p>`) +
     (editMode ? `<div class="delbar"><button type="button" class="danger" id="delGo" ${pick.size ? "" : "disabled"}>${delArmed ? `本当に ${pick.size} 本を削除する(元に戻せない)` : `選んだ ${pick.size} 本を削除`}</button><span class="meta" id="delMsg"></span></div>` : "");
   const eb = $("#editBtn"); if (eb) eb.onclick = () => { editMode = !editMode; pick.clear(); delArmed = false; renderHome(); };
+  const tb = $("#ttlBtn"); if (tb) tb.onclick = async () => { tb.disabled = true; tb.textContent = "取り込み中…"; try { const n = await refreshTitles(true); toast(n ? `題名を${n}本更新した` : "新しい題名はなかった"); } catch (x) { toast("題名を取り込めなかった: " + (x.message || x)); } if (view.name === "home") renderHome(); };
   if (!editMode) return;
   document.querySelectorAll("[data-pick]").forEach(cb => cb.onchange = () => { cb.checked ? pick.add(cb.dataset.pick) : pick.delete(cb.dataset.pick); delArmed = false; renderHome(); });
   document.querySelectorAll("[data-all]").forEach(b => b.onclick = () => { const ids = (by[b.dataset.all] || []).map(e => e.id); const all = ids.every(i => pick.has(i)); ids.forEach(i => all ? pick.delete(i) : pick.add(i)); delArmed = false; renderHome(); });
@@ -439,6 +446,26 @@ async function titlesFor(seriesName) {
   } catch (e) { return {}; }
 }
 
+// 登録済みの回の題名を、政光さんのドキュメントの今の内容に合わせる(★が付いたら決定の題名に、案が変わったら新しい案に)
+let titlesAt = 0;
+async function refreshTitles(force) {
+  if (!navigator.onLine || !episodes.length || (!driveToken && !force)) return 0;
+  const strip = x => String(x || "").replace(/^ショート\s*/, "");
+  const want = episodes.filter(e => e.series && (e.titleProv || !e.title) && /\d/.test(e.no || "")); if (!want.length) return 0;
+  titlesAt = Date.now(); titleDocs = null; let n = 0;
+  for (const nm of [...new Set(want.map(e => strip(e.series)))].slice(0, 8)) {
+    delete titleCache[normName(nm)]; const td = await titlesFor(nm);
+    for (const e of want.filter(x => strip(x.series) === nm)) {
+      const t2 = td[parseInt(String(e.no).replace(/[^\d]/g, ""), 10)]; if (!t2) continue;
+      const title = t2.star || t2.first, prov = !t2.star; if (!title || (title === e.title && prov === !!e.titleProv)) continue;
+      await updateDoc(doc(db, "episodes", e.id), { title, titleProv: prov }); n++;
+    }
+  }
+  return n;
+}
+// ドライブにつながったついでに、題名も見直す(10分に1回まで。ログイン画面は出さない)
+function titlesSoon() { if (Date.now() - titlesAt < 10 * 60 * 1000) return; titlesAt = Date.now(); setTimeout(() => refreshTitles(false).then(n => { if (n) toast(`題名を${n}本更新した`); }).catch(() => {}), 1500); }
+
 let cand = [], candMsg = "";
 async function scanFolder(link) {
   const fid = folderIdOf(link); if (!fid) throw new Error("フォルダのリンクを貼って(https://drive.google.com/drive/folders/…)");
@@ -459,7 +486,10 @@ async function finishCand(rows, idx) {
   cand = rows.filter(r => !seenId.has(r.driveFileId) && seenId.add(r.driveFileId)).map(r => {
     const k = normName(r.name) + "#" + r.n; const tx = r.n ? findTx(idx, r) : null; const done = episodes.some(e => e.driveFileId === r.driveFileId);
     const t2 = !tx && r.n && td[r.name] ? td[r.name][r.n] : null;
-    return { ...r, tx, title: tx ? tx.title : t2 ? (t2.star || t2.first) : "", titleProv: !tx && !!t2 && !t2.star && !!t2.first, backlogKey: r.n ? pickBl(bl[r.name] || [], r) : "", done, on: !done && best[k] === r };
+    // 同じシリーズ・同じ回がもう登録されていれば、新しく作らずに「差し替え」にする
+    const cur = !done && r.n ? episodes.find(e => normName(e.series) === normName(r.series) && e.no === r.no) : null;
+    const curVer = cur ? (cur.ver || parseAudioName(cur.srcName || "").ver || 0) : 0, newer = !!cur && curVer > 0 && r.ver > curVer;
+    return { ...r, tx, title: tx ? tx.title : t2 ? (t2.star || t2.first) : "", titleProv: !tx && !!t2 && !t2.star && !!t2.first, backlogKey: r.n ? pickBl(bl[r.name] || [], r) : "", done, replaces: cur ? cur.id : "", curVer, newer, on: !done && best[k] === r && (!cur || newer) };
   }).sort((a, b) => a.series.localeCompare(b.series, "ja") || a.n - b.n || b.ver - a.ver);
 }
 async function importCand(onProg) {
@@ -468,17 +498,31 @@ async function importCand(onProg) {
     onProg(`${++i}/${list.length} 本目を登録中…`);
     const fileId = c.file ? "local-" + Date.now().toString(36) + Math.random().toString(36).slice(2, 7) : c.driveFileId;
     if (c.file) await idbPut(fileId, c.file);
+    const cur = c.replaces ? episodes.find(e => e.id === c.replaces) : null;
+    if (cur) { // 音源だけ新しい版に差し替える。指示・指摘・コメントはそのまま残す
+      const upd = { driveFileId: fileId, driveUrl: c.file ? "" : `https://drive.google.com/file/d/${c.driveFileId}/view`, localOnly: !!c.file, ver: c.ver || 0, srcName: c.fileName, verAt: Date.now(), done: false, prevVers: [...(cur.prevVers || []), { ver: cur.ver || 0, driveFileId: cur.driveFileId || "", srcName: cur.srcName || "", at: Date.now() }].slice(-8) };
+      if ((!cur.title || cur.titleProv) && c.title) { upd.title = c.title; upd.titleProv = !!c.titleProv; }
+      if (!cur.backlogKey && c.backlogKey) upd.backlogKey = c.backlogKey;
+      let gotTx = false;
+      if (c.tx) { try { const t = await (await gdrive(`files/${c.tx.id}?alt=media&supportsAllDrives=true`)).text(); await saveTranscript(cur.id, parseTranscript(t, "x.tsv")); gotTx = true; } catch (e) {} }
+      if (gotTx) { upd.txFixed = false; upd.txNoAuto = false; upd.txStale = false; } else if (cur.chunks) upd.txStale = true;
+      await updateDoc(doc(db, "episodes", cur.id), upd);
+      try { if (cur.driveFileId && cur.driveFileId !== fileId) { await idbDel(cur.driveFileId); savedKeys.delete(cur.driveFileId); } } catch (e) {}
+      if (gotTx) queueAutoFix(cur.id, { ...cur, ...upd });
+      c.done = true; c.on = false; continue;
+    }
     const r = await addDoc(collection(db, "episodes"), { series: c.series, no: c.no, title: c.title || "", driveFileId: fileId, driveUrl: c.file ? "" : `https://drive.google.com/file/d/${c.driveFileId}/view`, localOnly: !!c.file, backlogKey: c.backlogKey || "", ver: c.ver || 0, titleProv: !!c.titleProv, srcName: c.fileName, createdAt: Date.now() + i, createdBy: me.email, chunks: 0 });
     if (c.tx) { try { const t = await (await gdrive(`files/${c.tx.id}?alt=media&supportsAllDrives=true`)).text(); await saveTranscript(r.id, parseTranscript(t, "x.tsv")); queueAutoFix(r.id, { id: r.id, series: c.series, no: c.no, title: c.title || "" }); } catch (e) {} }
     c.done = true; c.on = false;
   }
   return list.length;
 }
+const candGoLabel = () => { const on = cand.filter(c => c.on && !c.done), rp = on.filter(c => c.replaces).length; return rp ? `選んだ ${on.length} 本を登録(うち差し替え ${rp} 本)` : `選んだ ${on.length} 本を登録`; };
 function candTable() {
   if (!cand.length) return "";
   const mb = n => n ? Math.round(n / 1048576) + "MB" : "";
-  return `<div class="cands">${cand.map((c, i) => `<label class="cand${c.done ? " done" : ""}"><input type="checkbox" data-ci="${i}" ${c.on ? "checked" : ""} ${c.done ? "disabled" : ""}><span class="cm"><span class="ct"><b>${esc(c.series)} ${esc(c.no)}</b> ${esc(c.title)}</span><span class="flags">${c.done ? '<span class="tag">登録済み</span>' : ""}${c.ver ? `<span class="tag">第${c.ver}版</span>` : ""}${c.titleProv ? '<span class="tag org">題名は案</span>' : ""}${c.prefix ? `<span class="tag warn">${esc(c.prefix)}</span>` : ""}${c.tx ? '<span class="tag ok">文字起こしあり</span>' : '<span class="tag">文字起こしなし</span>'}${c.backlogKey ? `<span class="tag">${esc(c.backlogKey.replace(/^.*-/, "Backlog #"))}</span>` : ""}</span><span class="meta">${esc(c.fileName)} ${mb(c.size)}</span></span></label>`).join("")}</div>
-  <div class="row" style="margin-top:12px"><button type="button" class="pri" id="candGo">選んだ ${cand.filter(c => c.on).length} 本を登録</button><span class="meta" id="candMsg">${esc(candMsg)}</span></div>`;
+  return `<div class="cands">${cand.map((c, i) => `<label class="cand${c.done ? " done" : ""}"><input type="checkbox" data-ci="${i}" ${c.on ? "checked" : ""} ${c.done ? "disabled" : ""}><span class="cm"><span class="ct"><b>${esc(c.series)} ${esc(c.no)}</b> ${esc(c.title)}</span><span class="flags">${c.done ? '<span class="tag">登録済み</span>' : ""}${c.ver ? `<span class="tag">第${c.ver}版</span>` : ""}${!c.done && c.replaces ? (c.newer ? `<span class="tag ok">新しい版(いまは第${c.curVer}版) → 差し替え</span>` : `<span class="tag">この回は登録済み${c.curVer ? `(第${c.curVer}版)` : ""}。選ぶと差し替え</span>`) : ""}${c.titleProv ? '<span class="tag org">題名は案</span>' : ""}${c.prefix ? `<span class="tag warn">${esc(c.prefix)}</span>` : ""}${c.tx ? '<span class="tag ok">文字起こしあり</span>' : '<span class="tag">文字起こしなし</span>'}${c.backlogKey ? `<span class="tag">${esc(c.backlogKey.replace(/^.*-/, "Backlog #"))}</span>` : ""}</span><span class="meta">${esc(c.fileName)} ${mb(c.size)}</span></span></label>`).join("")}</div>
+  <div class="row" style="margin-top:12px"><button type="button" class="pri" id="candGo">${candGoLabel()}</button><span class="meta" id="candMsg">${esc(candMsg)}</span></div>`;
 }
 function renderNew() {
   $("#player").hidden = true; view = { name: "new" };
@@ -499,8 +543,8 @@ function renderNew() {
     <div class="row" style="margin-top:16px"><button class="pri">作る</button></div></form></details>`;
   const box = $("#candBox"), msg = t => { $("#bfMsg").textContent = t; };
   const bind = () => {
-    box.querySelectorAll("[data-ci]").forEach(cb => cb.onchange = () => { cand[+cb.dataset.ci].on = cb.checked; const g = $("#candGo"); if (g) g.textContent = `選んだ ${cand.filter(c => c.on).length} 本を登録`; });
-    const g = $("#candGo"); if (g) g.onclick = async () => { g.disabled = true; try { const n = await importCand(t => { $("#candMsg").textContent = t; }); candMsg = n ? `${n}本を登録した。一覧から開ける。` : "登録するものが選ばれていない"; } catch (e) { candMsg = "登録の途中で止まった: " + (e.message || e); } box.innerHTML = candTable(); bind(); };
+    box.querySelectorAll("[data-ci]").forEach(cb => cb.onchange = () => { cand[+cb.dataset.ci].on = cb.checked; const g = $("#candGo"); if (g) g.textContent = candGoLabel(); });
+    const g = $("#candGo"); if (g) g.onclick = async () => { g.disabled = true; try { const n = await importCand(t => { $("#candMsg").textContent = t; }); candMsg = n ? `${n}本を登録・差し替えした。一覧から開ける。` : "登録するものが選ばれていない"; } catch (e) { candMsg = "登録の途中で止まった: " + (e.message || e); } box.innerHTML = candTable(); bind(); };
   };
   bind();
   $("#bfGo").onclick = async () => { msg("フォルダの中を見ている…"); candMsg = ""; try { await scanFolder($("#bfLink").value); msg(`${cand.length}本見つかった。版がいくつもある回は、いちばん新しい版を選んである。`); } catch (e) { cand = []; msg(e.message || String(e)); } box.innerHTML = candTable(); bind(); };
@@ -526,23 +570,35 @@ function renderNew() {
 function closeEpisode() { if (unsubItems) { unsubItems(); unsubItems = null; } $("#selPanel").hidden = true; if (cmt) closeComment(); }
 async function openEpisode(id) {
   if (ep && ep.id === id && view.name === "ep") return;
-  closeEpisode(); view = { name: "ep" }; tab = "tx"; aiOpen = false; aiState = { busy: false, msg: "", changes: null, skipped: 0 };
+  closeEpisode(); view = { name: "ep" }; tab = "tx"; aiOpen = false; aiState = { busy: false, msg: "", changes: null, skipped: 0 }; txQ = ""; txHits = []; txHit = -1;
   ep = episodes.find(e => e.id === id);
   if (!ep) { const d = await getDoc(doc(db, "episodes", id)).catch(() => null); ep = d && d.exists() ? { id, ...d.data() } : { id }; }
   $("#app").innerHTML = `<p class="empty">開いている…</p>`;
   segs = ep.chunks ? await loadTranscript(id).catch(() => []) : [];
   if (ep.chunks && !ep.txFixed) queueAutoFix(id, ep); // まだ直していない字幕は、開いたときに裏で直す
-  unsubItems = onSnapshot(collection(db, "episodes", id, "items"), s => { items = s.docs.map(d => ({ id: d.id, ...d.data() })).sort((a, b) => (a.start || 0) - (b.start || 0)); renderEp(true); });
+  unsubItems = onSnapshot(collection(db, "episodes", id, "items"), s => { items = s.docs.map(d => ({ id: d.id, ...d.data() })).sort((a, b) => (a.start || 0) - (b.start || 0)); calcCuts(); renderEp(true); afterItems(); });
   $("#player").hidden = false;
   loadAudio();
   renderEp();
+}
+function afterItems() {
+  // パネルに出している指示の顔ぶれが変わったときだけ描き直す(文面を直している最中や、ボタンを押す瞬間に描き直すと、操作が空振りする)
+  if (!$("#selPanel").hidden && selInfo && segs.length) { const sig = lineItems(selInfo.i1, selInfo.i2).map(x => x.id).join(","); if (sig !== selExSig) drawSelExisting(); }
+  syncCounts();
+}
+let cntT = null;
+function syncCounts() { // 一覧に状態を出すために、指示の数などをエピソードに書いておく
+  if (!ep) return; const id = ep.id, mineN = items.filter(i => i.kind === "mine").length, fbPending = fbThreads().filter(t => !t.head.decision).length;
+  const e = episodes.find(x => x.id === id) || ep; if ((e.mineN || 0) === mineN && (e.fbPending || 0) === fbPending) return;
+  clearTimeout(cntT); cntT = setTimeout(() => updateDoc(doc(db, "episodes", id), { mineN, fbPending }).catch(() => {}), 1200);
 }
 function epHeader() {
   const e = episodes.find(x => x.id === ep.id) || ep; ep = e; revSegs = revSegs && revFor === ep.id ? revSegs : null; revFor = ep.id;
   const TABS = [["tx", "文字起こし", "文字"], ["fb", "橋本・AIの指摘", "指摘"], ["mine", "自分の指示", "指示"], ["bulk", "まとめて削除", "一括"], ["rev", "修正版チェック", "修正版"], ["out", "書き出し", "投稿"]];
   const cnt = k => k === "fb" ? fbThreads().filter(t => !t.head.decision).length : k === "mine" ? items.filter(i => i.kind === "mine").length : 0;
-  return `<div class="ephead"><a class="back" href="#" aria-label="一覧へ戻る">‹</a><div class="eptitle"><h1>${esc(e.no || "")} ${esc(e.title || "")}</h1><div class="meta">${esc(e.series || "")}${e.backlogKey ? ` ・ <a target="_blank" rel="noopener" href="https://coten.backlog.com/view/${esc(e.backlogKey)}">Backlog</a>` : ""}</div></div></div>
-  <div class="astat meta" id="aStat">音源: 準備中</div>
+  const nx = nextEpOf(e);
+  return `<div class="ephead"><a class="back" href="#" aria-label="一覧へ戻る">‹</a><div class="eptitle"><h1>${esc(e.no || "")} ${esc(e.title || "")}</h1><div class="meta">${esc(e.series || "")}${e.ver ? `　第${e.ver}版` : ""}${e.backlogKey ? `　<a target="_blank" rel="noopener" href="https://coten.backlog.com/view/${esc(e.backlogKey)}">Backlog</a>` : ""}</div></div>${nx ? `<a class="nextep" href="#ep-${esc(nx.id)}">次の回 ›</a>` : ""}</div>
+  <div class="astat meta" id="aStat">音源: 準備中</div>${e.txStale ? `<div class="stale">音源を第${e.ver || "?"}版に差し替えた。字幕と指示の時刻は前の版のまま。カットが入った分だけ、後ろにいくほど実際より遅い時刻になっている。</div>` : ""}
   <div class="tabs" role="tablist">${TABS.map(([k, l, sh]) => `<button role="tab" aria-selected="${tab === k}" data-tab="${k}" class="${tab === k ? "on" : ""}"><span class="tl">${l}</span><span class="ts">${sh}</span>${cnt(k) ? `<span class="tc">${cnt(k)}</span>` : ""}</button>`).join("")}</div>`;
 }
 let lastScroll = 0;
@@ -588,7 +644,7 @@ async function loadAudio() {
 }
 function useBlob(b, e) {
   if (audioUrl) URL.revokeObjectURL(audioUrl);
-  audioUrl = URL.createObjectURL(b); audioFor = e.driveFileId; audio.src = audioUrl; audio.playbackRate = +$("#pRate").value; audio.preservesPitch = true;
+  audioUrl = URL.createObjectURL(b); audioFor = e.driveFileId; audioEp = e.id; pendingResume = e.id; lastT = 0; audio.src = audioUrl; audio.playbackRate = +$("#pRate").value; audio.preservesPitch = true;
   if ("mediaSession" in navigator) navigator.mediaSession.metadata = new MediaMetadata({ title: `${e.no || ""} ${e.title || ""}`.trim() || "オベロス", artist: e.series || "COTEN RADIO", album: "オベロス" });
 }
 function setAStat(t) { audioStat = t; const s = $("#aStat"); if (s) s.textContent = t; }
@@ -597,12 +653,12 @@ function updateAudioStat() { setAStat(audioStat || "音源: 準備中"); }
 
 /* お知らせ(取り消しつき) */
 let toastT = null;
-function toast(text, undo) {
+function toast(text, undo, label, ms) {
   const t = $("#toast"); clearTimeout(toastT);
-  t.innerHTML = `<span class="tt">${esc(text)}</span>${undo ? '<button type="button" class="sm" id="toastUndo">取り消す</button>' : ""}`;
+  t.innerHTML = `<span class="tt">${esc(text)}</span>${undo ? `<button type="button" class="sm" id="toastUndo">${esc(label || "取り消す")}</button>` : ""}`;
   t.hidden = false;
   if (undo) $("#toastUndo").onclick = async () => { t.hidden = true; try { await undo(); } catch (e) {} };
-  toastT = setTimeout(() => { t.hidden = true; }, 5000);
+  toastT = setTimeout(() => { t.hidden = true; }, ms || 5000);
 }
 // 再生バーの高さに合わせて、本文の余白とパネルの位置を決める
 const playerEl = $("#player");
@@ -610,6 +666,37 @@ const syncPlayerH = () => document.documentElement.style.setProperty("--player-h
 if ("ResizeObserver" in window) new ResizeObserver(syncPlayerH).observe(playerEl);
 new MutationObserver(syncPlayerH).observe(playerEl, { attributes: true, attributeFilter: ["hidden"] });
 syncPlayerH();
+
+/* 続きから再生: 止めた場所を覚える(この端末の中 + 自分のアカウントにも置くので、別の端末でも続きから聞ける) */
+const POS_KEY = "onsei-pos";
+let posLocal = {}; try { posLocal = JSON.parse(localStorage.getItem(POS_KEY) || "{}") || {}; } catch (e) {}
+let posCloud = {}, audioEp = null, pendingResume = null, posCloudAt = 0, lastT = 0, autoPlayNext = null;
+const posOf = id => { const a = posLocal[id], b = posCloud[id]; return a && b ? ((a.at || 0) >= (b.at || 0) ? a : b) : (a || b || null); };
+const heardOf = id => { const a = posLocal[id], b = posCloud[id]; const d = a?.d || b?.d || 0; return d ? { max: Math.max(a?.max || 0, b?.max || 0), d } : null; };
+function notePos(force) {
+  if (!audioEp || !audio.duration || !isFinite(audio.duration)) return;
+  const t = audio.currentTime, d = audio.duration, now = Date.now(), old = posLocal[audioEp] || {};
+  const cont = t >= lastT && t - lastT < 3; lastT = t; // ふつうに再生して進んだ分だけ「聞いた」に数える(つまみで飛ばした分は数えない)
+  if (!force && now - (old.at || 0) < 2000) return;
+  const max = Math.max(old.max || 0, posCloud[audioEp]?.max || 0, cont ? t : 0);
+  posLocal[audioEp] = { t, d, max, at: now };
+  try { localStorage.setItem(POS_KEY, JSON.stringify(posLocal)); } catch (e) {}
+  if (me && navigator.onLine && (force || now - posCloudAt > 30000)) { posCloudAt = now; const b = writeBatch(db); b.set(doc(db, "progress", me.email), { [audioEp]: posLocal[audioEp] }, { merge: true }); b.commit().catch(() => {}); }
+}
+document.addEventListener("visibilitychange", () => { if (document.hidden) notePos(true); });
+addEventListener("pagehide", () => notePos(true));
+const nextEpOf = e => { if (!e) return null; const num = x => parseFloat(String(x.no || "").replace(/[^\d.]/g, "")) || 0; return episodes.filter(x => x.series === e.series && x.id !== e.id && num(x) > num(e)).sort((a, b) => num(a) - num(b))[0] || null; };
+
+/* カット後の試聴: 削除・カットの指示を入れた範囲を飛ばして再生する */
+let cutPrev = false, cutRanges = [], cutTimer = null;
+const CUT_TYPES = new Set(["削除", "途中カット", "言い直し", "カット"]);
+function calcCuts() { const r = items.filter(i => i.kind === "mine" && CUT_TYPES.has(i.type) && i.end > i.start).map(i => [i.start, i.end]).sort((a, b) => a[0] - b[0]); const out = []; for (const x of r) { const l = out[out.length - 1]; if (l && x[0] <= l[1] + 0.05) l[1] = Math.max(l[1], x[1]); else out.push([x[0], x[1]]); } cutRanges = out; }
+function cutSkip() { if (!cutPrev || audio.paused || audio.seeking || !ep || audioEp !== ep.id) return; const t = audio.currentTime; const c = cutRanges.find(r => t >= r[0] - 0.03 && t < r[1] - 0.05); if (c) audio.currentTime = c[1]; }
+function setCutPrev(on) {
+  cutPrev = on; clearInterval(cutTimer); cutTimer = null;
+  const b = $("#cutPrevBtn"); if (b) { b.classList.toggle("on", on); b.textContent = on ? "カット後を試聴中" : "カット後を試聴"; }
+  if (on) { calcCuts(); cutTimer = setInterval(cutSkip, 60); toast(cutRanges.length ? `削除・カットの指示 ${cutRanges.length}か所を飛ばして再生する` : "まだ削除・カットの指示がない。入れると、そこを飛ばして再生する"); }
+}
 
 /* 再生バー */
 const pPlay = $("#pPlay");
@@ -624,16 +711,26 @@ $("#pRate1").onclick = () => { $("#pRate").value = 1; $("#pRate").dispatchEvent(
 document.addEventListener("pointerdown", e => { if (!e.target.closest(".speed")) { $("#speedPop").classList.remove("open"); $("#pRateBtn").setAttribute("aria-expanded", "false"); } });
 try { const r = localStorage.getItem("onsei-rate"); if (r) { $("#pRate").value = r; $("#pRateV").textContent = (+r).toFixed(2) + "x"; } } catch (x) {}
 rateFill();
-audio.onloadedmetadata = () => { $("#pDur").textContent = fmt(audio.duration || 0); };
+audio.onloadedmetadata = () => {
+  $("#pDur").textContent = fmt(audio.duration || 0);
+  if (ep && audioEp === ep.id && !ep.duration && audio.duration && isFinite(audio.duration)) updateDoc(doc(db, "episodes", ep.id), { duration: Math.round(audio.duration) }).catch(() => {});
+  if (pendingResume && pendingResume === audioEp) {
+    pendingResume = null; const p = posOf(audioEp);
+    if (p && p.t > 5 && p.t < (audio.duration || p.d || 0) - 5) { audio.currentTime = p.t; lastT = p.t; toast(`続きから ${fmt(p.t)}`, () => { audio.currentTime = 0; }, "最初から", 7000); }
+    if (autoPlayNext && autoPlayNext === audioEp) { autoPlayNext = null; audio.play().catch(() => {}); }
+  }
+};
+audio.onended = () => { notePos(true); const n = ep && audioEp === ep.id ? nextEpOf(ep) : null; if (n) toast(`聞き終わった。次は ${n.no || ""} ${String(n.title || "").slice(0, 14)}`, () => { autoPlayNext = n.id; location.hash = "ep-" + n.id; }, "次の回へ", 20000); };
 audio.onplay = () => { pPlay.textContent = "❚❚"; pPlay.setAttribute("aria-label", "止める"); document.body.classList.add("playing"); if ("mediaSession" in navigator) navigator.mediaSession.playbackState = "playing"; };
-audio.onpause = () => { pPlay.textContent = "▶"; pPlay.setAttribute("aria-label", "再生"); document.body.classList.remove("playing"); if ("mediaSession" in navigator) navigator.mediaSession.playbackState = "paused"; };
+audio.onpause = () => { notePos(true); pPlay.textContent = "▶"; pPlay.setAttribute("aria-label", "再生"); document.body.classList.remove("playing"); if ("mediaSession" in navigator) navigator.mediaSession.playbackState = "paused"; };
 audio.ontimeupdate = () => {
   const t = audio.currentTime, d = audio.duration || 0;
+  notePos(false); cutSkip();
   $("#pCur").textContent = fmt(t); $("#pDur").textContent = fmt(d);
   if (d) { $("#pSeek").value = Math.round(t / d * 1000); $("#pSeek").style.setProperty("--p", (t / d * 100) + "%"); }
   if (tab === "tx" && segs.length) {
     let i = curSeg; if (i < 0 || !segs[i] || t < segs[i].s || t >= (segs[i + 1]?.s ?? 1e9)) { i = segs.findIndex((s, k) => t >= s.s && t < (segs[k + 1]?.s ?? 1e9)); }
-    if (i !== curSeg) { document.querySelector(".seg.cur")?.classList.remove("cur"); curSeg = i; const el = document.querySelector(`.seg[data-i="${i}"]`); if (el) { el.classList.add("cur"); if ($("#follow")?.checked) el.scrollIntoView({ block: "center", behavior: "smooth" }); } }
+    if (i !== curSeg) { document.querySelector(".seg.cur")?.classList.remove("cur"); curSeg = i; const el = document.querySelector(`.seg[data-i="${i}"]`); if (el) { el.classList.add("cur"); if ($("#follow")?.checked && !txQ) el.scrollIntoView({ block: "center", behavior: "smooth" }); } }
   }
 };
 if ("mediaSession" in navigator) {
@@ -667,7 +764,7 @@ $("#rTo").onclick = () => {
   const quote = segs.length ? (txt.length > 44 ? txt.slice(0, 20) + "〜" + txt.slice(-20) : txt) : "";
   selInfo = { start: a, end: Math.max(b, a + 0.5), quote, i1, i2 };
   $("#selQ").innerHTML = `<b>${fmt(a)}〜${fmt(b)}</b> 「${esc(quote)}」`;
-  $("#selPanel").hidden = false; audio.pause();
+  drawSelExisting(); $("#selPanel").hidden = false; audio.pause();
   rangeFrom = null; $("#rFrom").classList.remove("on"); $("#rFrom").textContent = "ここから";
 };
 /* コメント: 再生を止めて、その時刻の発言に書く */
@@ -685,7 +782,7 @@ function openComment(fixed) {
     if (i > 0 && t - segs[i].s < 1.5) i--;
     cmt = { t, i, wasPlaying };
   }
-  $("#selPanel").hidden = true; $("#cmtText").value = ""; $("#cmtPanel").hidden = false; drawComment(true);
+  $("#selPanel").hidden = true; $("#cmtText").value = ""; chEdit = false; drawChips(); $("#cmtPanel").hidden = false; drawComment(true);
   $("#cmtText").focus();
 }
 function drawComment(scroll) {
@@ -707,11 +804,25 @@ async function saveComment() {
   else if (c.i >= 0) { const s = segs[c.i]; d = { start: s.s, end: s.e, quote: s.t.slice(0, 200), speaker: "", instruction: `${fmt(s.s)} 「${shortQ(s.t)}」 ${text}`, at: c.t }; }
   else d = { start: Math.max(0, c.t - 1), end: c.t + 1, quote: "", speaker: "", instruction: `${fmt(c.t)} ${text}`, at: c.t };
   const resume = $("#cmtResume").checked; try { localStorage.setItem("onsei-cmt-resume", resume ? "1" : "0"); } catch (x) {}
+  noteHist(text);
   closeComment();
   // 再生の再開は、ボタンを押した流れの中でやる(iPhoneは、あとからだと再生を始められないことがある)
   if (resume) { if (!c.fixed) seek(Math.max(0, c.t - 2)); if (!c.fixed || c.wasPlaying) audio.play().catch(() => {}); }
   try { await addItem({ kind: "mine", type: "コメント", note: text, ...d }); }
   catch (x) { banner("コメントを保存できなかった: " + (x.message || x)); setTimeout(() => banner(""), 5000); }
+}
+// よく使うコメント: 前に書いたものを候補に出す(この端末に覚える)
+const CH_KEY = "onsei-cmt-hist";
+let cmtHist = null, chEdit = false;
+try { cmtHist = JSON.parse(localStorage.getItem(CH_KEY) || "null"); } catch (e) {}
+if (!Array.isArray(cmtHist)) cmtHist = ["言い過ぎ。弱めたい", "事実を確認したい", "言い間違い", "ここはカット", "ここは残す"].map((t, k) => ({ t, n: 0, at: -k }));
+const saveHist = () => { try { localStorage.setItem(CH_KEY, JSON.stringify(cmtHist)); } catch (e) {} };
+function noteHist(text) { if (!text || text.length > 40) return; const k = cmtHist.find(h => h.t === text); if (k) { k.n++; k.at = Date.now(); } else cmtHist.push({ t: text, n: 1, at: Date.now() }); cmtHist.sort((a, b) => b.n - a.n || b.at - a.at); cmtHist = cmtHist.slice(0, 30); saveHist(); }
+function drawChips() {
+  const el = $("#cmtChips"), list = cmtHist.slice(0, 8); el.hidden = !list.length;
+  el.innerHTML = list.map((h, i) => `<button type="button" class="chip${chEdit ? " del" : ""}" data-ch="${i}">${chEdit ? "× " : ""}${esc(h.t.length > 16 ? h.t.slice(0, 15) + "…" : h.t)}</button>`).join("") + (list.length ? `<button type="button" class="chip ghost" id="chEdit">${chEdit ? "整理を終える" : "整理"}</button>` : "");
+  el.querySelectorAll("[data-ch]").forEach(b => b.onclick = () => { const h = cmtHist[+b.dataset.ch]; if (!h) return; if (chEdit) { cmtHist = cmtHist.filter(x => x !== h); saveHist(); drawChips(); return; } const ta = $("#cmtText"); ta.value = (ta.value.trim() ? ta.value.trim() + " " : "") + h.t; ta.focus(); });
+  const ed = $("#chEdit"); if (ed) ed.onclick = () => { chEdit = !chEdit; drawChips(); };
 }
 $("#cmtBtn").onclick = () => openComment();
 $("#cmtX").onclick = closeComment;
@@ -725,6 +836,52 @@ async function addItem(d) { const epId = ep.id; const r = await addDoc(collectio
 
 /* ---------- タブ: 文字起こし ---------- */
 function marksFor(i) { const s = segs[i]; return items.filter(x => x.kind === "mine" && x.quote && x.start < s.e && x.end > s.s); }
+let txQ = "", txHits = [], txHit = -1;
+const reEsc = x => String(x).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+function calcHits() { const re = txQ ? new RegExp(reEsc(txQ), "i") : null; txHits = re ? segs.map((s, i) => re.test(s.t) ? i : -1).filter(i => i >= 0) : []; if (!txHits.length) txHit = -1; else if (txHit < 0 || txHit >= txHits.length) txHit = 0; }
+function txListHtml() {
+  const fbAt = items.filter(x => x.kind !== "mine");
+  const qre = txQ ? new RegExp(reEsc(esc(txQ)), "gi") : null;
+  return segs.map((s, i) => {
+    const ms = marksFor(i); let x = esc(s.t);
+    ms.forEach(m => { const q = esc(m.quote); if (q && x.includes(q)) x = x.replace(q, `<mark${m.type === "コメント" ? ' class="c"' : ""}>${q}</mark>`); });
+    if (qre) x = x.split(/(<[^>]+>)/).map(p => p.startsWith("<") ? p : p.replace(qre, m => `<span class="hit">${m}</span>`)).join("");
+    const nx = segs[i + 1] ? segs[i + 1].s : Infinity;
+    const cn = items.filter(c => c.kind === "mine" && c.type === "コメント" && (c.start || 0) >= s.s - 0.01 && (c.start || 0) < nx).map(c => `<span class="cnote"><span class="tag cm">コメント</span><span>${esc(c.note || c.instruction || "")}</span></span>`).join("");
+    const fs = fbAt.filter(f => (f.start || 0) >= s.s && (f.start || 0) < nx);
+    const bd = [...new Set(fs.map(f => f.kind))].map(k => `<span class="tag who-${k}">${WHO[k] || "他"}</span>`).join("");
+    return `<div class="seg${ms.some(m => m.type !== "コメント") ? " has" : ""}${cn ? " hasc" : ""}${txHit >= 0 && txHits[txHit] === i ? " qcur" : ""}" data-i="${i}"><span class="t" data-seek="${s.s}">${fmt(s.s)}</span><span class="xw"><span class="x">${x}</span>${cn}</span>${bd ? `<span class="fbb" data-gofb title="指摘を見る">${bd}</span>` : ""}</div>`;
+  }).join("");
+}
+// 行を対象にして、指示のパネルを開く(その行に入れてある指示も出す)
+function openLine(i) {
+  const sg = segs[i]; if (!sg) return;
+  document.querySelector(".seg.sel")?.classList.remove("sel"); document.querySelector(`.seg[data-i="${i}"]`)?.classList.add("sel");
+  selInfo = { start: sg.s, end: sg.e, quote: sg.t.slice(0, 200), i1: i, i2: i, line: true };
+  $("#selQ").innerHTML = `<b>${fmt(sg.s)}〜${fmt(sg.e)}</b> 「${esc(selInfo.quote)}」`; drawSelExisting(); $("#selPanel").hidden = false;
+}
+function drawTxList() {
+  const box = $("#tx"); if (!box) return;
+  box.innerHTML = txListHtml();
+  box.querySelectorAll("[data-gofb]").forEach(el => el.onclick = () => { tab = "fb"; renderEp(); });
+  box.querySelectorAll("[data-seek]").forEach(el => el.onclick = () => { seek(+el.dataset.seek); audio.play().catch(() => {}); });
+  const open = el => { if (document.getSelection()?.toString() || cmt) return; openLine(+el.closest(".seg").dataset.i); };
+  // iPhoneなど指で使う端末: 行を押すと、その行全体を対象にする
+  if (COARSE) box.querySelectorAll(".seg .x").forEach(el => el.onclick = () => open(el));
+  // 印やコメントの付いた所は、押すとその指示を直せる
+  box.querySelectorAll(".seg mark, .seg .cnote").forEach(el => el.onclick = ev => { ev.stopPropagation(); open(el); });
+  if (cmt && cmt.i >= 0) document.querySelector(`.seg[data-i="${cmt.i}"]`)?.classList.add("sel");
+  else if (selInfo && selInfo.line && !$("#selPanel").hidden) document.querySelector(`.seg[data-i="${selInfo.i1}"]`)?.classList.add("sel");
+  curSeg = -1;
+}
+function drawTxCount() { const n = $("#txQn"); if (!n) return; n.textContent = txQ ? (txHits.length ? `${txHit + 1}/${txHits.length}` : "見つからない") : ""; $("#txQp").hidden = $("#txQx").hidden = !txHits.length; }
+function txJump() { const el = txHit >= 0 ? document.querySelector(`.seg[data-i="${txHits[txHit]}"]`) : null; document.querySelector(".seg.qcur")?.classList.remove("qcur"); if (el) { el.classList.add("qcur"); el.scrollIntoView({ block: "center" }); } drawTxCount(); }
+function setTxQ(v) {
+  txQ = String(v || "").trim(); txHit = -1; calcHits();
+  if (txHits.length) { const t = audio.currentTime || 0; const k = txHits.findIndex(i => segs[i].e >= t); txHit = k >= 0 ? k : 0; } // いま聞いている場所より後ろの、いちばん近い所から
+  drawTxList(); txJump();
+}
+function txGo(d) { if (!txHits.length) return; txHit = (txHit + d + txHits.length) % txHits.length; txJump(); }
 function renderTx() {
   const b = $("#tabBody");
   if (!segs.length) {
@@ -732,27 +889,38 @@ function renderTx() {
     $("#txFile").onchange = async e => { const f = e.target.files[0]; if (!f) return; try { const s = parseTranscript(await f.text(), f.name); await saveTranscript(ep.id, s); segs = fixTx(s); ep = { ...ep, chunks: 1 }; renderEp(); queueAutoFix(ep.id, ep); } catch (x) { banner("読み込めなかった: " + x.message); } };
     return;
   }
-  const fbAt = items.filter(x => x.kind !== "mine");
-  b.innerHTML = (aiOpen ? aiPanel() : "") + `<div class="txbar"><span class="meta">${COARSE ? "行を押すと指示を作れる(長押しで一部だけ選べる)。時刻を押すとそこから再生。" : "文字を選ぶと、カット・差し替えの指示を作れる。時刻を押すとそこから再生。"}</span><span class="txtools">${aiOpen ? "" : `<button type="button" class="sm" id="aiOpenBtn">${ep.txFixed ? "AIで直し済み ✓" : "AIで字幕を直す"}</button>`}<label class="follow"><input type="checkbox" id="follow" ${followOn ? "checked" : ""}> 再生に合わせて動かす</label></span></div>
-  <div class="tx" id="tx">${segs.map((s, i) => { const ms = marksFor(i); let x = esc(s.t); ms.forEach(m => { const q = esc(m.quote); if (q && x.includes(q)) x = x.replace(q, `<mark${m.type === "コメント" ? ' class="c"' : ""}>${q}</mark>`); }); const nx = segs[i + 1] ? segs[i + 1].s : Infinity; const cn = items.filter(c => c.kind === "mine" && c.type === "コメント" && (c.start || 0) >= s.s - 0.01 && (c.start || 0) < nx).map(c => `<span class="cnote"><span class="tag cm">コメント</span><span>${esc(c.note || c.instruction || "")}</span></span>`).join(""); const fs = fbAt.filter(f => (f.start || 0) >= s.s && (f.start || 0) < (segs[i + 1] ? segs[i + 1].s : Infinity)); const bd = [...new Set(fs.map(f => f.kind))].map(k => `<span class="tag who-${k}">${WHO[k] || "他"}</span>`).join(""); return `<div class="seg${ms.some(m => m.type !== "コメント") ? " has" : ""}${cn ? " hasc" : ""}" data-i="${i}"><span class="t" data-seek="${s.s}">${fmt(s.s)}</span><span class="xw"><span class="x">${x}</span>${cn}</span>${bd ? `<span class="fbb" data-gofb title="指摘を見る">${bd}</span>` : ""}</div>`; }).join("")}</div>`;
-  b.querySelectorAll("[data-gofb]").forEach(el => el.onclick = () => { tab = "fb"; renderEp(); });
-  b.querySelectorAll("[data-seek]").forEach(el => el.onclick = () => { seek(+el.dataset.seek); audio.play().catch(() => {}); });
+  calcHits();
+  b.innerHTML = (aiOpen ? aiPanel() : "") + `<div class="txbar">
+    <div class="txsearch"><input id="txQ" type="search" enterkeyhint="search" autocomplete="off" placeholder="字幕の中を検索" value="${esc(txQ)}"><span class="meta" id="txQn"></span><button type="button" class="sm" id="txQp" aria-label="前の場所へ">‹</button><button type="button" class="sm" id="txQx" aria-label="次の場所へ">›</button></div>
+    <div class="txtools"><button type="button" class="sm${cutPrev ? " on" : ""}" id="cutPrevBtn">${cutPrev ? "カット後を試聴中" : "カット後を試聴"}</button>${aiOpen ? "" : `<button type="button" class="sm" id="aiOpenBtn">${ep.txFixed ? "AIで直し済み ✓" : "AIで字幕を直す"}</button>`}<label class="follow"><input type="checkbox" id="follow" ${followOn ? "checked" : ""}> 再生に合わせて動かす</label></div>
+    <span class="meta">${COARSE ? "行を押すと指示を作れる(長押しで一部だけ選べる)。印の付いた行を押すと、入れた指示を直せる。時刻を押すとそこから再生。" : "文字を選ぶと、カット・差し替えの指示を作れる。印の付いた所を押すと、入れた指示を直せる。時刻を押すとそこから再生。"}</span></div>
+  <div class="tx" id="tx"></div>`;
+  drawTxList(); drawTxCount();
   $("#follow").onchange = e => { followOn = e.target.checked; };
   const ao = $("#aiOpenBtn"); if (ao) ao.onclick = () => { aiOpen = true; renderEp(); scrollTo(0, 0); };
   if (aiOpen) bindAi();
-  // iPhoneなど指で使う端末: 行を押すと、その行全体を対象にする
-  if (COARSE) b.querySelectorAll(".seg .x").forEach(el => el.onclick = () => {
-    if (document.getSelection()?.toString()) return;
-    const row = el.closest(".seg"), i = +row.dataset.i, sg = segs[i]; if (!sg || cmt) return;
-    document.querySelector(".seg.sel")?.classList.remove("sel"); row.classList.add("sel");
-    selInfo = { start: sg.s, end: sg.e, quote: sg.t.slice(0, 200), i1: i, i2: i };
-    $("#selQ").innerHTML = `<b>${fmt(sg.s)}〜${fmt(sg.e)}</b> 「${esc(selInfo.quote)}」`; $("#selPanel").hidden = false;
-  });
-  if (cmt && cmt.i >= 0) document.querySelector(`.seg[data-i="${cmt.i}"]`)?.classList.add("sel");
-  curSeg = -1;
+  $("#cutPrevBtn").onclick = () => setCutPrev(!cutPrev);
+  const q = $("#txQ"); let qt = null;
+  q.oninput = () => { clearTimeout(qt); qt = setTimeout(() => setTxQ(q.value), 220); };
+  q.onkeydown = e => { if (e.key === "Enter") { e.preventDefault(); clearTimeout(qt); if (q.value.trim() !== txQ) setTxQ(q.value); else txGo(e.shiftKey ? -1 : 1); } };
+  $("#txQp").onclick = () => txGo(-1); $("#txQx").onclick = () => txGo(1);
 }
 const COARSE = matchMedia("(pointer: coarse)").matches;
 let followOn = true;
+// 選んだ行(範囲)に入れてある指示を、パネルの中で直す・消す
+function lineItems(i1, i2) { const a = segs[i1], b = segs[i2] || a; if (!a || !b) return []; const end = segs[i2 + 1] ? segs[i2 + 1].s : Infinity; return items.filter(x => x.kind === "mine" && ((x.quote && x.start < b.e && x.end > a.s) || (x.type === "コメント" && (x.start || 0) >= a.s - 0.01 && (x.start || 0) < end))); }
+let selExSig = "";
+function drawSelExisting() {
+  const el = $("#selExisting"); const list = selInfo && segs.length ? lineItems(selInfo.i1, selInfo.i2) : [];
+  selExSig = list.map(x => x.id).join(",");
+  el.hidden = !list.length; if (!list.length) { el.innerHTML = ""; return; }
+  el.innerHTML = `<div class="lbl">ここに入れてある指示(その場で直せる)</div>` + list.map(x => `<div class="exi" data-id="${esc(x.id)}"><span class="tag${x.type === "コメント" ? "" : " red"}">${esc(x.type || "")}</span><textarea rows="2">${esc(x.type === "コメント" && x.note != null ? x.note : x.instruction || "")}</textarea><button type="button" class="sm ghost" data-xdel>消す</button></div>`).join("");
+  el.querySelectorAll(".exi").forEach(row => {
+    const it = items.find(x => x.id === row.dataset.id); if (!it || !ep) return; const epId = ep.id, ref = doc(db, "episodes", epId, "items", it.id);
+    row.querySelector("textarea").onchange = e => { const v = e.target.value.trim(); if (!v) return; if (it.type === "コメント" && it.note != null) { const ins = String(it.instruction || ""); updateDoc(ref, { note: v, instruction: ins.endsWith(it.note) ? ins.slice(0, ins.length - it.note.length) + v : ins }); } else updateDoc(ref, { instruction: v }); };
+    row.querySelector("[data-xdel]").onclick = async () => { const { id, ...data } = it; await deleteDoc(ref); toast("指示を消した", () => addDoc(collection(db, "episodes", epId, "items"), data)); };
+  });
+}
 // 選択 → パネル
 let selInfo = null;
 function readSelection() {
@@ -769,7 +937,7 @@ function onSel() {
   const s = readSelection(); const p = $("#selPanel");
   if (!s) return; selInfo = s;
   $("#selQ").innerHTML = `<b>${fmt(s.start)}〜${fmt(s.end)}</b> 「${esc(s.quote)}」`;
-  p.hidden = false;
+  drawSelExisting(); p.hidden = false;
 }
 document.addEventListener("mouseup", () => setTimeout(onSel, 10));
 document.addEventListener("touchend", () => setTimeout(onSel, 250));
@@ -1057,3 +1225,10 @@ function applyHue(h) {
 }
 document.querySelectorAll("#hueRow [data-hue]").forEach(b => b.onclick = () => { try { localStorage.setItem("onsei-hue", b.dataset.hue); } catch (e) {} applyHue(b.dataset.hue); });
 applyHue(curHue());
+
+/* ---------- 設定(字幕の文字の大きさ) ---------- */
+const TXS = { s: "16px", m: "19px", l: "23px" };
+function curTxSize() { try { const v = localStorage.getItem("onsei-txsize"); return TXS[v] ? v : "m"; } catch (e) { return "m"; } }
+function applyTxSize(v) { document.documentElement.style.setProperty("--tx-size", TXS[v] || TXS.m); document.querySelectorAll("#sizeRow [data-size]").forEach(b => b.classList.toggle("on", b.dataset.size === v)); }
+document.querySelectorAll("#sizeRow [data-size]").forEach(b => b.onclick = () => { try { localStorage.setItem("onsei-txsize", b.dataset.size); } catch (e) {} applyTxSize(b.dataset.size); });
+applyTxSize(curTxSize());
