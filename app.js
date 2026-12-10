@@ -61,6 +61,14 @@ function parseTranscript(text, name) {
     const segs = text.replace(/\r/g, "").split("\n").slice(1).map(l => l.match(/^\s*(\d+)\s+(\d+)\s+(.*)$/)).filter(Boolean).map(m => ({ s: +m[1] / 1000, e: +m[2] / 1000, t: m[3].trim() })).filter(x => x.t && x.t !== "。");
     if (segs.length) return segs;
   }
+  if (/^\s*\[\d{1,2}:\d{2}(?::\d{2})?\]/m.test(text)) { // 社内の文字起こしツール(りょうじさん作)の出力: 「[00:12:34] 話者A: 本文」
+    const rows = [];
+    for (const l of text.replace(/\r/g, "").split("\n")) {
+      const m = l.match(/^\s*\[(\d{1,2}):(\d{2})(?::(\d{2}))?\]\s*(?:([^:：\s]{1,10})[:：]\s*)?(.*)$/); if (!m) continue;
+      const t = m[5].trim(); if (t) rows.push({ s: m[3] != null ? +m[1] * 3600 + +m[2] * 60 + +m[3] : +m[1] * 60 + +m[2], t, spk: m[4] || "" });
+    }
+    if (rows.length) return uttLines(rows);
+  }
   const out = []; const blocks = text.replace(/\r/g, "").split(/\n\n+/);
   for (const b of blocks) {
     const m = b.match(/(\d{1,2}:)?(\d{1,2}):(\d{2})[.,](\d{3})\s*-->\s*(\d{1,2}:)?(\d{1,2}):(\d{2})[.,](\d{3})/);
@@ -71,6 +79,19 @@ function parseTranscript(text, name) {
   }
   if (!out.length) throw new Error("文字起こしの形式を読めなかった(Whisperのjson・srt・vttに対応)");
   return out;
+}
+// 発言ごとの文字起こしを、字幕の行にする。長い発言は文の終わり(。？！)で分け、まだ長ければ読点で分ける。行の中の時刻は文字数で按分する
+function uttLines(rows) {
+  const out = [], r2 = v => Math.round(v * 100) / 100;
+  rows.forEach((r, i) => {
+    const C = [...r.t], n = C.length, nx = rows.slice(i + 1).find(x => x.s > r.s), gap = nx ? nx.s - r.s : 0; // 同じ秒に始まる発言が続くことがあるので、次に時刻が進む発言までを使う
+    const D = Math.max(0.6, Math.min(gap || 1e9, n * 0.28 + 1)); // 次の発言まで。ただし、だまっている時間まで含めない
+    let parts = n > 42 ? r.t.split(/(?<=[。？！?!])/).filter(x => x.trim()) : [r.t];
+    parts = parts.flatMap(p => { if ([...p].length <= 60) return [p]; const o = []; let buf = ""; for (const q of p.split(/(?<=、|けども|けど|ので|から|んで|たら|ですが|ますが|っていう|として|ように)/)) { if (buf && ([...buf].length >= 14 || [...q].length > 40) && [...buf].length + [...q].length > 40) { o.push(buf); buf = ""; } buf += q; } if (buf) o.push(buf); return o; });
+    let a = 0;
+    for (const p of parts) { const k = [...p].length; out.push({ s: r2(r.s + D * a / n), e: r2(r.s + D * (a + k) / n), t: p.trim(), ...(r.spk ? { spk: r.spk } : {}), u: 1 }); a += k; }
+  });
+  return out.map((x, i) => [x, i]).sort((a, b) => a[0].s - b[0].s || a[1] - b[1]).map(x => x[0]); // 時刻の順に並べる(もとの並びが前後していることがある)
 }
 async function saveTranscript(epId, segs, field) {
   const CH = 150, n = Math.ceil(segs.length / CH), col = field === "rev" ? "revTranscript" : "transcript";
@@ -110,7 +131,7 @@ const SEG_END = /(?:ですよね|ですね|ですよ|ですか|ですけども|�
 const SEG_SOFT = /(?:から|ので|けど|けども|ですが|ますが|んで|たら|ですし|ますし|、)$/;
 const SEG_MID = /(?:を|として|に対して|という|ために|とか)$/;
 function reseg(segs) {
-  if (!segs.length || segs.some(s => s.w && s.w.length)) return segs; // 単語ごとの時刻があるものは、そのまま
+  if (!segs.length || segs.some(s => (s.w && s.w.length) || s.u)) return segs; // 単語ごとの時刻があるもの・発言ごとに区切ってあるものは、そのまま
   const ch = [];
   for (const s of segs) { const t = String(s.t || ""); const L = t.length || 1; for (let i = 0; i < t.length; i++) ch.push([t[i], s.s + (s.e - s.s) * i / L, s.s + (s.e - s.s) * (i + 1) / L]); ch.push(null); }
   const out = []; let buf = "", st = 0, en = 0;
@@ -275,7 +296,7 @@ async function applyTxFix(id, changes, eHint) {
   const e = episodes.find(x => x.id === id) || (ep && ep.id === id ? ep : null) || eHint; if (!e) throw new Error("エピソードが見つからない");
   const raw = await rawSegs(id, "transcript"); if (!raw.length) throw new Error("字幕がまだない");
   if (!e.txFixed) await writeSegs(id, "txOrig", raw);
-  const next = (e.txFixed ? raw : reseg(raw)).map(x => ({ s: x.s, e: x.e, t: fixText(x.t) })); let n = 0;
+  const next = (e.txFixed ? raw : reseg(raw)).map(x => ({ s: x.s, e: x.e, t: fixText(x.t), ...(x.spk ? { spk: x.spk } : {}) })); let n = 0;
   changes.forEach(c => { const cur = next[c.i]; if (cur && c.to && (c.from == null || cur.t === c.from) && cur.t !== c.to) { cur.t = String(c.to); n++; } });
   await writeSegs(id, "transcript", next);
   await updateDoc(doc(db, "episodes", id), { txFixed: true, txFixedAt: Date.now(), txFixedBy: me.email, chunks: Math.ceil(next.length / 150) });
@@ -349,6 +370,33 @@ async function scriptTextFor(e, quiet) {
   if (e.id && e.scriptUrl !== url) updateDoc(doc(db, "episodes", e.id), found ? { scriptUrl: url, scriptName: name, scriptAuto: true } : { scriptUrl: url }).catch(() => {});
   return { text, url, name, found };
 }
+// いま入っている版の音源そのものから起こした字幕を探して入れる。社内の文字起こしツールは「音源の名前_補正後.txt」で書き出すので、名前で探せる
+const fubiChecked = new Set();
+async function ensureFubiTx(e, force) {
+  if (!e || !e.id || !e.srcName || !driveToken || !navigator.onLine) return null;
+  const base = String(e.srcName).replace(/\.[a-z0-9]+$/i, ""), k = e.id + "|" + base; if (!force && fubiChecked.has(k)) return null; fubiChecked.add(k);
+  const fs = await driveList(`name = '${base.replace(/\\/g, "\\\\").replace(/'/g, "\\'")}_補正後.txt' and trashed=false`, "id,name,modifiedTime");
+  const f = fs.sort((a, b) => String(b.modifiedTime).localeCompare(String(a.modifiedTime)))[0]; if (!f || e.txSrc === f.id) return null;
+  const list = parseTranscript(await (await gdrive(`files/${f.id}?alt=media&supportsAllDrives=true`)).text(), f.name); if (list.length < 5) return null;
+  await saveTranscript(e.id, list);
+  const upd = { txSrc: f.id, txSrcName: f.name, txFixed: false, txSeg: true, txSegFail: 0, txNoAuto: false, txStale: false }; // 発言ごとに区切ってあるので、区切り直しは要らない
+  await updateDoc(doc(db, "episodes", e.id), upd);
+  return { ...upd, chunks: Math.ceil(list.length / 150), list };
+}
+// 字幕の自動処理の入口: まず上の字幕を探し、そのあとAIの直しを並べる
+async function autoTx(id, eHint) {
+  let e = episodes.find(x => x.id === id) || eHint; if (!e) return;
+  if (e.srcName) for (let k = 0; k < 30 && !driveToken; k++) await new Promise(z => setTimeout(z, 500)); // 開いた直後は、音源の読み込みでドライブにつながるのを少し待つ
+  try {
+    const sw = await ensureFubiTx(e);
+    if (sw) {
+      const { list, ...flags } = sw; e = { ...(episodes.find(x => x.id === id) || e), ...flags };
+      if (ep && ep.id === id) { ep = { ...ep, ...flags }; if (cmt) segLater = { id, list }; else { segs = fixTx(list); fbPlaceKey = ""; if (!$("#selPanel").hidden) { rangePick = null; $("#selPanel").hidden = true; selInfo = null; } if (view.name === "ep") renderEp(); } }
+      toast("この版の音源から起こした字幕に入れ替えた", null, null, 6000);
+    }
+  } catch (x) {}
+  if (e.chunks && (!e.txFixed || !e.txSeg)) queueAutoFix(id, e);
+}
 // 字幕が入ったら、確認なしでAIに直させる(キーが入っている端末だけ)。1本ずつ順番に、裏で進める
 const aiBusy = new Set(); let aiQ = Promise.resolve(), aiQn = 0, aiQd = 0, aiHalt = "";
 const deviceId = (() => { try { let d = sessionStorage.getItem("onsei-dev"); if (!d) { d = Math.random().toString(36).slice(2, 10); sessionStorage.setItem("onsei-dev", d); } return d; } catch (e) { return "x"; } })();
@@ -373,7 +421,7 @@ function queueAutoFix(id, eHint) {
         await applyTxFix(id, r.changes, e);
         await updateDoc(doc(db, "episodes", id), { txFixN: r.changes.length, txFixing: Date.now() }).catch(() => {});
       }
-      { // 2) 行を、意味の切れ目で区切り直す
+      if (!(episodes.find(x => x.id === id) || e).txSeg) { // 2) 行を、意味の切れ目で区切り直す(発言ごとに区切ってある字幕は、そのまま)
         const cur = await rawSegs(id, "transcript"); if (!cur.length) return;
         const g = await aiSegTranscript(cur, (a, n) => aiNote(`AIが字幕の行を区切り直している(${aiQd + 1}/${aiQn}本目) ${label} ${pct(a, n)}%`));
         await applyTxSeg(id, g.segs, g.failed, { ...e, txFixed: true });
@@ -433,7 +481,8 @@ function aiPanel() {
     <p class="meta" id="aiScNote" style="margin:4px 0 0">${scNoteHtml()}</p>
     <div class="row" style="margin-top:10px"><button type="button" class="pri" id="aiGo" ${hasKey && !st.busy ? "" : "disabled"}>この回の字幕を直す</button><button type="button" class="sm" id="aiSegBtn" ${hasKey && !st.busy ? "" : "disabled"}>行を区切り直す</button>${ep.txFixed ? '<button type="button" class="sm" id="aiUndo">AIで直す前の字幕に戻す</button>' : ""}<button type="button" class="ghost" id="aiClose">閉じる</button></div>
     <p class="meta" id="aiMsg">${esc(st.msg)}</p>
-    <p class="meta">行の区切り: ${ep.txSeg ? "AIが意味の切れ目で区切り直した ✓" + (ep.txSegFail ? `(${ep.txSegFail}行ぶんは区切り直せず、もとの行のまま)` : "") : "まだ(この回を開いておくと、裏で自動で区切り直す)"}</p></div>`;
+    ${ep.txSrcName ? `<p class="meta">字幕のもと: ${esc(ep.txSrcName)}(この版の音源から起こしたもの)</p>` : ""}
+    <p class="meta">行の区切り: ${ep.txSrc ? "発言ごと(長い発言は文の終わりで分けてある) ✓" : ep.txSeg ? "AIが意味の切れ目で区切り直した ✓" + (ep.txSegFail ? `(${ep.txSegFail}行ぶんは区切り直せず、もとの行のまま)` : "") : "まだ(この回を開いておくと、裏で自動で区切り直す)"}</p></div>`;
 }
 function bindAi() {
   const msg = t => { aiState.msg = t; const m = $("#aiMsg"); if (m) m.textContent = t; };
@@ -726,11 +775,12 @@ async function importCand(onProg) {
       if (gotTx) { upd.txFixed = false; upd.txNoAuto = false; upd.txStale = false; } else if (cur.chunks) upd.txStale = true;
       await updateDoc(doc(db, "episodes", cur.id), upd);
       try { if (cur.driveFileId && cur.driveFileId !== fileId) { await idbDel(cur.driveFileId); savedKeys.delete(cur.driveFileId); } } catch (e) {}
-      if (gotTx) queueAutoFix(cur.id, { ...cur, ...upd });
+      autoTx(cur.id, { ...cur, ...upd, chunks: gotTx ? 1 : cur.chunks });
       c.done = true; c.on = false; continue;
     }
     const r = await addDoc(collection(db, "episodes"), { series: c.series, no: c.no, title: c.title || "", driveFileId: fileId, driveUrl: c.file ? "" : `https://drive.google.com/file/d/${c.driveFileId}/view`, localOnly: !!c.file, backlogKey: c.backlogKey || "", ver: c.ver || 0, titleProv: !!c.titleProv, srcName: c.fileName, createdAt: Date.now() + i, createdBy: me.email, chunks: 0 });
-    if (c.tx) { try { const t = await (await gdrive(`files/${c.tx.id}?alt=media&supportsAllDrives=true`)).text(); await saveTranscript(r.id, parseTranscript(t, "x.tsv")); queueAutoFix(r.id, { id: r.id, series: c.series, no: c.no, title: c.title || "" }); } catch (e) {} }
+    if (c.tx) { try { const t = await (await gdrive(`files/${c.tx.id}?alt=media&supportsAllDrives=true`)).text(); await saveTranscript(r.id, parseTranscript(t, "x.tsv")); } catch (e) {} }
+    autoTx(r.id, { id: r.id, series: c.series, no: c.no, title: c.title || "", srcName: c.fileName, chunks: c.tx ? 1 : 0 });
     c.done = true; c.on = false;
   }
   return list.length;
@@ -793,7 +843,7 @@ async function openEpisode(id) {
   if (!ep) { const d = await getDoc(doc(db, "episodes", id)).catch(() => null); ep = d && d.exists() ? { id, ...d.data() } : { id }; }
   $("#app").innerHTML = `<p class="empty">開いている…</p>`;
   segs = ep.chunks ? await loadTranscript(id).catch(() => []) : [];
-  if (ep.chunks && (!ep.txFixed || !ep.txSeg)) queueAutoFix(id, ep); // まだ直していない・区切り直していない字幕は、開いたときに裏で直す
+  autoTx(id, ep); // この版の音源から起こした字幕があれば入れ、まだ直していない字幕は裏で直す
   unsubItems = onSnapshot(collection(db, "episodes", id, "items"), s => { items = s.docs.map(d => ({ id: d.id, ...d.data() })).sort((a, b) => (a.start || 0) - (b.start || 0)); calcCuts(); renderEp(true); afterItems(); });
   $("#player").hidden = false;
   loadAudio();
