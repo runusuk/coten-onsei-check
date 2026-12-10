@@ -366,3 +366,4 @@ html[data-plain] .tx .seg mark.c{background:var(--soft2);color:inherit;text-deco
 .eptitle{flex:1}
 .nextep{flex:none;font-size:13px;font-weight:700;color:var(--acc);text-decoration:none;white-space:nowrap;padding:12px 0 12px 8px}
 .stale{margin:8px 0 0;padding:8px 12px;border-radius:12px;background:color-mix(in srgb,var(--warn) 16%,transparent);font-size:13px;line-height:1.6}
+.inboxrow{margin:18px 0 0;text-align:center}

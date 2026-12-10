@@ -34,7 +34,7 @@ const idbDel = async k => { const d = await idb; return new Promise(r => { const
 const TOKEN_KEY = "onsei-drive-token";
 let driveToken = null;
 try { const t = JSON.parse(sessionStorage.getItem(TOKEN_KEY) || "null"); if (t && t.exp > Date.now()) driveToken = t.v; } catch (e) {}
-function setToken(v) { driveToken = v; try { sessionStorage.setItem(TOKEN_KEY, JSON.stringify({ v, exp: Date.now() + 50 * 60 * 1000 })); } catch (e) {} try { titlesSoon(); } catch (e) {} }
+function setToken(v) { driveToken = v; try { sessionStorage.setItem(TOKEN_KEY, JSON.stringify({ v, exp: Date.now() + 50 * 60 * 1000 })); } catch (e) {} try { titlesSoon(); inboxSoon(); } catch (e) {} }
 async function connectDrive() { const r = await signInWithPopup(auth, provider); const c = GoogleAuthProvider.credentialFromResult(r); if (c && c.accessToken) setToken(c.accessToken); return driveToken; }
 const driveIdOf = u => { const m = String(u || "").match(/\/d\/([A-Za-z0-9_-]{20,})/) || String(u || "").match(/[?&]id=([A-Za-z0-9_-]{20,})/); return m ? m[1] : (/^[A-Za-z0-9_-]{25,}$/.test(String(u || "").trim()) ? String(u).trim() : null); };
 async function driveDownload(fileId, onProg) {
@@ -352,8 +352,10 @@ function renderHome() {
     (!editMode && episodes.some(e => e.titleProv || !e.title) ? `<p class="meta ttlrow">題名がまだ案か空の回がある。<button type="button" class="sm" id="ttlBtn">最新の題名を取り込む</button></p>` : "") +
     (editMode ? `<p class="meta">消したいエピソードにチェックを入れる。消えるのは、このアプリの中の登録・文字起こし・指摘・指示と、端末に保存した音源。ドライブにある元の音源ファイルは消えない。</p><div class="row"><button type="button" class="sm" id="pickAll">${episodes.every(e => pick.has(e.id)) ? "全部外す" : `全部選ぶ(${episodes.length}本)`}</button></div>` : "") +
     (episodes.length ? Object.entries(by).map(([s, eps]) => `<section class="series"><div class="row" style="justify-content:space-between"><h2>${esc(s)}</h2>${editMode ? `<button type="button" class="sm ghost" data-all="${esc(s)}">このシリーズを全部選ぶ</button>` : ""}</div><div class="meta sersum">${statusSum(eps)}</div>${eps.sort((a, b) => String(a.no).localeCompare(String(b.no), "ja", { numeric: true })).map(row).join("")}</section>`).join("") : `<p class="empty">まだエピソードがない。「＋ 追加」から作って。</p>`) +
+    (!editMode && episodes.length ? `<p class="meta inboxrow"><button type="button" class="sm ghost" id="inboxBtn">ウルナンムが用意した指摘を取り込む</button></p>` : "") +
     (editMode ? `<div class="delbar"><button type="button" class="danger" id="delGo" ${pick.size ? "" : "disabled"}>${delArmed ? `本当に ${pick.size} 本を削除する(元に戻せない)` : `選んだ ${pick.size} 本を削除`}</button><span class="meta" id="delMsg"></span></div>` : "");
   const eb = $("#editBtn"); if (eb) eb.onclick = () => { editMode = !editMode; pick.clear(); delArmed = false; renderHome(); };
+  const ib = $("#inboxBtn"); if (ib) ib.onclick = async () => { ib.disabled = true; ib.textContent = "ドライブを見ている…"; try { const r = await checkInbox(true); toast(r.n ? `指摘を${r.n}件取り込んだ(${r.eps}本)` : "新しく取り込むものはなかった", null, null, 8000); } catch (x) { toast("取り込めなかった: " + (x.message || x), null, null, 8000); } if (view.name === "home") renderHome(); };
   const tb = $("#ttlBtn"); if (tb) tb.onclick = async () => { tb.disabled = true; tb.textContent = "取り込み中…"; try { const n = await refreshTitles(true); toast(n ? `題名を${n}本更新した` : "新しい題名はなかった"); } catch (x) { toast("題名を取り込めなかった: " + (x.message || x)); } if (view.name === "home") renderHome(); };
   if (!editMode) return;
   document.querySelectorAll("[data-pick]").forEach(cb => cb.onchange = () => { cb.checked ? pick.add(cb.dataset.pick) : pick.delete(cb.dataset.pick); delArmed = false; renderHome(); });
@@ -465,6 +467,44 @@ async function refreshTitles(force) {
 }
 // ドライブにつながったついでに、題名も見直す(10分に1回まで。ログイン画面は出さない)
 function titlesSoon() { if (Date.now() - titlesAt < 10 * 60 * 1000) return; titlesAt = Date.now(); setTimeout(() => refreshTitles(false).then(n => { if (n) toast(`題名を${n}本更新した`); }).catch(() => {}), 1500); }
+
+/* ---------- ウルナンム(チャット)からの取り込み ----------
+   ウルナンムは、アプリの中のデータを直接は書けない。そこで、龍之介のドライブの決まったフォルダ「オベロス_取り込み」に
+   指摘などをファイルで置き、アプリがドライブにつながったときに読んで取り込む。取り込み済みは config/inbox に覚える */
+const INBOX = "1OQOh90UxyMQWl36af9n5RBJgGNo-3CHl";
+let inboxAt = 0;
+async function checkInbox(force) {
+  if (!navigator.onLine || !me || !episodes.length || (!driveToken && !force)) return { n: 0, eps: 0 };
+  inboxAt = Date.now();
+  const files = (await driveList(`'${INBOX}' in parents and trashed=false`, "id,name,modifiedTime")).filter(f => /\.json$/i.test(f.name)).sort((a, b) => String(a.modifiedTime).localeCompare(String(b.modifiedTime)));
+  if (!files.length) return { n: 0, eps: 0 };
+  const st = await getDoc(doc(db, "config", "inbox")).catch(() => null); const done = st && st.exists() ? (st.data().done || {}) : {};
+  const numOf = x => parseInt(String(x).replace(/[^\d]/g, ""), 10); let n = 0, eps = 0;
+  for (const f of files) {
+    if (files.length && Object.keys(done).some(k => k.startsWith(f.id + "_")) && done[f.id + "_all"]) continue;
+    let j; try { j = await (await gdrive(`files/${f.id}?alt=media&supportsAllDrives=true`)).json(); } catch (e) { continue; }
+    if (!j || j.type !== "onsei-inbox" || !Array.isArray(j.episodes)) continue;
+    let left = 0;
+    for (let k = 0; k < j.episodes.length; k++) {
+      const key = `${f.id}_${k}`; if (done[key]) continue;
+      const d = j.episodes[k];
+      const e = episodes.find(x => d.backlogKey && x.backlogKey === d.backlogKey) || episodes.find(x => normName(String(x.series || "").replace(/^ショート\s*/, "")) === normName(d.series) && numOf(x.no) === numOf(d.no));
+      if (!e) { left++; continue; } // まだ登録されていない回は、登録されたあとで取り込む
+      const old = await getDocs(collection(db, "episodes", e.id, "items")); const b = writeBatch(db); let cnt = 0;
+      for (const fb of d.feedback || []) {
+        const kind = ["hashimoto", "ai", "other"].includes(fb.kind) ? fb.kind : "other";
+        old.forEach(x => { const v = x.data(); if (v.kind === kind && v.src === "inbox") b.delete(x.ref); });
+        parseBacklog(fb.text || "", kind).slice(0, 200).forEach(a => { b.set(doc(collection(db, "episodes", e.id, "items")), { ...a, decision: null, reply: "", by: fb.by || "", src: "inbox", srcFile: f.id, createdAt: Date.now() }); cnt++; });
+      }
+      if (d.backlogKey && !e.backlogKey) b.update(doc(db, "episodes", e.id), { backlogKey: d.backlogKey });
+      b.set(doc(db, "config", "inbox"), { done: { [key]: Date.now() } }, { merge: true });
+      await b.commit(); done[key] = Date.now(); n += cnt; eps++;
+    }
+    if (!left) { const b = writeBatch(db); b.set(doc(db, "config", "inbox"), { done: { [f.id + "_all"]: Date.now() } }, { merge: true }); await b.commit().catch(() => {}); }
+  }
+  return { n, eps };
+}
+function inboxSoon() { if (Date.now() - inboxAt < 5 * 60 * 1000) return; inboxAt = Date.now(); setTimeout(() => checkInbox(false).then(r => { if (r.n) toast(`ウルナンムからの指摘を${r.n}件取り込んだ(${r.eps}本)`, null, null, 8000); }).catch(() => {}), 2500); }
 
 let cand = [], candMsg = "";
 async function scanFolder(link) {
@@ -971,7 +1011,7 @@ function parseBacklog(text, kind) {
     else if (cur && l.trim()) cur.body += "\n" + l.trim();
   }
   if (cur) out.push(cur);
-  out.forEach(o => { o.type = catOf(o.body); o.judge = JUDGE.test(o.body); });
+  out.forEach(o => { o.type = catOf(o.body); o.judge = JUDGE.test(o.body); if (!o.quote) o.quote = (o.body.match(/「([^」]{1,60})」/) || [])[1] || ""; });
   return out;
 }
 const WHO = { ai: "AI", hashimoto: "橋本", other: "他", mine: "自分" };
