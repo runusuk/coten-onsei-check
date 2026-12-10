@@ -31,6 +31,8 @@
   <div class="prow">
     <label class="speed">速さ <input id="pRate" type="range" min="1" max="2" step="0.05" value="1"> <b id="pRateV">1.00x</b></label>
     <div class="marks">
+      <button id="rFrom">ここから</button>
+      <button id="rTo">ここまで</button>
       <button data-mark="鼻・吸気音">鼻・吸気音</button>
       <button data-mark="ノイズ">ノイズ</button>
       <button data-mark="間を詰める">間</button>
@@ -46,7 +48,9 @@
   <div class="selq" id="selQ"></div>
   <div class="selrow">
     <select id="selSpk" aria-label="話者"><option>深井</option><option>ヤンヤン</option><option>樋口</option><option value="">(話者なし)</option></select>
-    <button data-act="カット" class="pri">カット</button>
+    <button data-act="削除" class="pri">削除</button>
+    <button data-act="途中カット">途中カット</button>
+    <button data-act="言い直し">言い直しの前を削除</button>
     <button data-act="差し替え">差し替え</button>
     <button data-act="メモ">メモ</button>
     <button data-act="閉じる" class="ghost">×</button>

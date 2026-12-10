@@ -1,5 +1,0 @@
-<!DOCTYPE html><meta charset="utf-8"><title>cors test</title><pre id="o">running</pre><script>
-(async()=>{const o=document.getElementById('o');let r='';
-for(const [n,opt] of [['query',{}],['header',{headers:{'X-Test':'1'}}],['post',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:'content=x'}]]){
-try{const x=await fetch('https://coten.backlog.com/api/v2/space?apiKey=invalid',opt);r+=n+': status '+x.status+' '+(await x.text()).slice(0,80)+'\n'}catch(e){r+=n+': BLOCKED '+e.message+'\n'}}
-o.textContent=r})()</script>

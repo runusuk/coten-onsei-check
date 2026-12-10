@@ -259,6 +259,21 @@ document.querySelectorAll("[data-mark]").forEach(b => b.onclick = async () => {
   await addItem({ kind: "mine", type: kind, start: Math.max(0, t - 1), end: t + 1, quote: "", speaker: "", instruction: (label + (note ? " " + note : "")).trim() });
   b.classList.add("on"); setTimeout(() => b.classList.remove("on"), 400);
 });
+/* 聞きながら範囲を決める: 「ここから」「ここまで」 */
+let rangeFrom = null;
+$("#rFrom").onclick = () => { if (view.name !== "ep") return; rangeFrom = audio.currentTime; $("#rFrom").classList.add("on"); $("#rFrom").textContent = "ここから " + fmt(rangeFrom); };
+$("#rTo").onclick = () => {
+  if (view.name !== "ep" || rangeFrom === null) { banner("先に「ここから」を押して。"); setTimeout(() => banner(""), 2000); return; }
+  const a = Math.min(rangeFrom, audio.currentTime), b = Math.max(rangeFrom, audio.currentTime);
+  let i1 = segs.findIndex(x => x.e > a), i2 = -1; segs.forEach((x, i) => { if (x.s < b) i2 = i; });
+  if (i1 < 0) i1 = 0; if (i2 < i1) i2 = i1;
+  const txt = segs.slice(i1, i2 + 1).map(x => x.t).join("");
+  const quote = segs.length ? (txt.length > 44 ? txt.slice(0, 20) + "〜" + txt.slice(-20) : txt) : "";
+  selInfo = { start: a, end: Math.max(b, a + 0.5), quote, i1, i2 };
+  $("#selQ").innerHTML = `<b>${fmt(a)}〜${fmt(b)}</b> 「${esc(quote)}」`;
+  $("#selPanel").hidden = false; audio.pause();
+  rangeFrom = null; $("#rFrom").classList.remove("on"); $("#rFrom").textContent = "ここから";
+};
 function prompt2(label) { try { return window.prompt(label) || ""; } catch (e) { return ""; } }
 async function addItem(d) { await addDoc(collection(db, "episodes", ep.id, "items"), { ...d, by: me.email, createdAt: Date.now() }); }
 
@@ -303,11 +318,12 @@ $("#selPanel").querySelectorAll("[data-act]").forEach(b => b.onclick = async () 
   const spk = $("#selSpk").value; try { localStorage.setItem("onsei-spk", spk); } catch (x) {}
   const s = selInfo, range = `${fmt(s.start)}${s.end - s.start > 3 ? "-" + fmt(s.end) : ""}`, who = spk ? `${spk}「${s.quote}」` : `「${s.quote}」`;
   let instruction = "";
-  if (act === "カット") {
-    const next = segs[s.i2 + 1]; instruction = `${range} ${who}をカット` + (s.end - s.start > 8 && next ? `\n「${next.t.slice(0, 20)}」から始めてください` : "");
-  } else if (act === "差し替え") {
-    const src = prompt2("差し替え元(例: 2話の2:13の「歴史」)。空なら後で書く"); instruction = `${range} ${who}を差し替え${src ? "\n差し替え元: " + src : ""}`;
-  } else { const n = prompt2("メモ"); instruction = `${range} ${who}${n ? " " + n : ""}`; }
+  const next = segs[s.i2 + 1];
+  if (act === "削除") instruction = `${range} ${who}を削除`;
+  else if (act === "途中カット") instruction = `${fmt(s.start)}-${fmt(s.end)} ${who}を全部カット` + (next ? `\n「${next.t.slice(0, 20)}」から始めてください` : "");
+  else if (act === "言い直し") instruction = `${range} ${who}を削除して、直後の言い直しだけ使ってください`;
+  else if (act === "差し替え") { const src = prompt2("差し替え元(例: 2話の2:13の「歴史」)。空なら後で書く"); instruction = `${range} ${who}を差し替え${src ? "\n差し替え元: " + src : ""}`; }
+  else { const n = prompt2("メモ"); instruction = `${range} ${who}${n ? " " + n : ""}`; }
   await addItem({ kind: "mine", type: act, start: s.start, end: s.end, quote: s.quote, speaker: spk, instruction });
   p.hidden = true; document.getSelection()?.removeAllRanges(); selInfo = null;
 });
@@ -407,7 +423,7 @@ let revSegs = null, revFor = null;
 async function renderRev() {
   const b = $("#tabBody");
   if (revSegs === null && ep.revChunks) revSegs = await loadTranscript(ep.id, "rev").catch(() => []);
-  const targets = [...items.filter(i => i.kind === "mine" && i.quote && /カット|差し替え/.test(i.type)), ...items.filter(i => i.kind !== "mine" && i.decision === "採用" && i.quote)];
+  const targets = [...items.filter(i => i.kind === "mine" && i.quote && /カット|削除|言い直し|差し替え/.test(i.type)), ...items.filter(i => i.kind !== "mine" && i.decision === "採用" && i.quote)];
   let res = "";
   if (revSegs && revSegs.length) {
     const full = revSegs.map(s => norm(s.t));
@@ -432,13 +448,51 @@ function buildOut() {
   const pending = items.filter(i => i.kind !== "mine" && !i.decision).length;
   return { text: lines.join("\n"), pending };
 }
+const BL = "https://coten.backlog.com/api/v2";
+const blKey = () => { try { return localStorage.getItem("onsei-backlog-key") || ""; } catch (e) { return ""; } };
+async function blRecent(issueKey) {
+  const r = await fetch(`${BL}/issues/${encodeURIComponent(issueKey)}/comments?count=5&order=desc&apiKey=${encodeURIComponent(blKey())}`);
+  if (r.status === 401) throw new Error("APIキーが違う");
+  if (r.status === 404) throw new Error("課題が見つからない(課題キーを確かめて)");
+  if (!r.ok) throw new Error("Backlogを読めなかった(" + r.status + ")");
+  return r.json();
+}
+async function blPost(issueKey, text) {
+  await blRecent(issueKey); // キーと課題を先に確かめる
+  const url = `${BL}/issues/${encodeURIComponent(issueKey)}/comments?apiKey=${encodeURIComponent(blKey())}`;
+  const opt = { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body: "content=" + encodeURIComponent(text) };
+  try { const r = await fetch(url, opt); if (r.ok) return true; throw new Error("x"); }
+  catch (e) { // 返事を読めない設定のことがあるので、送ったあと実際に付いたかを読んで確かめる
+    if (e.message !== "x") await fetch(url, { ...opt, mode: "no-cors" }).catch(() => {});
+    await new Promise(r => setTimeout(r, 2500));
+    const list = await blRecent(issueKey); const head = text.slice(0, 40);
+    if (list.some(c => (c.content || "").startsWith(head) && Date.now() - new Date(c.created).getTime() < 5 * 60000)) return true;
+    throw new Error("投稿を確かめられなかった。Backlogの課題を開いて、付いているか見て。付いていなければコピーして貼って");
+  }
+}
 function renderOut() {
-  const b = $("#tabBody"); const o = buildOut();
-  b.innerHTML = `<p class="meta">FUBIが読んでいる書式(時刻・話者「引用」・指示)でまとめた。コピーしてBacklogの課題にコメントとして貼る。${o.pending ? `<b style="color:var(--red)">未判断の指摘が${o.pending}件残っている。</b>` : ""}</p>
-  <div class="row"><button class="pri" id="cp">コピー</button>${ep.backlogKey ? `<a class="btn ghost" target="_blank" rel="noopener" href="https://coten.backlog.com/view/${esc(ep.backlogKey)}">Backlogの課題を開く</a>` : ""}<button class="ghost" id="doneBtn">${ep.done ? "確認済みを外す" : "確認済みにする"}</button><span class="meta" id="cpm"></span></div>
-  <pre class="out">${esc(o.text || "(まだ何もない)")}</pre>`;
+  const b = $("#tabBody"); const o = buildOut(); const has = !!blKey();
+  b.innerHTML = `<p class="meta">FUBIが読んでいる書式でまとめた。下が、Backlogに投稿されるコメントそのもの。${o.pending ? `<b style="color:var(--red)">未判断の指摘が${o.pending}件残っている。</b>` : ""}</p>
+  <pre class="out" id="outPre">${esc(o.text || "(まだ何もない)")}</pre>
+  <div class="grid2"><label>Backlogの課題キー<input id="blIssue" value="${esc(ep.backlogKey || "")}" placeholder="CR_EDITING_UPLOADING-910"></label>
+  <label>BacklogのAPIキー <span class="hint">この端末にだけ保存。${has ? "保存済み" : "未設定"}</span><input id="blK" type="password" autocomplete="off" placeholder="${has ? "変えるときだけ入力" : "Backlogの個人設定 → API で発行"}"></label></div>
+  <div class="row" style="margin-top:12px"><button class="pri" id="blGo" ${o.text ? "" : "disabled"}>Backlogに投稿</button><button id="cp">コピー</button>${ep.backlogKey ? `<a class="btn ghost" target="_blank" rel="noopener" href="https://coten.backlog.com/view/${esc(ep.backlogKey)}">課題を開く</a>` : ""}<button class="ghost" id="doneBtn">${ep.done ? "確認済みを外す" : "確認済みにする"}</button></div>
+  <p class="meta" id="cpm">${ep.postedAt ? "前回の投稿: " + new Date(ep.postedAt).toLocaleString("ja-JP") : ""}</p>`;
   $("#cp").onclick = () => navigator.clipboard.writeText(o.text).then(() => $("#cpm").textContent = "コピーした", () => $("#cpm").textContent = "コピーできなかった");
   $("#doneBtn").onclick = () => updateDoc(doc(db, "episodes", ep.id), { done: !ep.done });
+  $("#blIssue").onchange = e => updateDoc(doc(db, "episodes", ep.id), { backlogKey: e.target.value.trim() });
+  $("#blK").onchange = e => { const v = e.target.value.trim(); if (v) { try { localStorage.setItem("onsei-backlog-key", v); } catch (x) {} e.target.value = ""; e.target.placeholder = "保存した"; } };
+  let armed = false;
+  $("#blGo").onclick = async () => {
+    const issue = $("#blIssue").value.trim(), btn = $("#blGo"), msg = $("#cpm");
+    if (!blKey()) { msg.textContent = "先にBacklogのAPIキーを入れて。"; return; }
+    if (!issue) { msg.textContent = "Backlogの課題キーを入れて。"; return; }
+    if (!armed) { armed = true; btn.textContent = `上の内容を ${issue} に投稿する(確定)`; btn.style.background = "var(--red)"; btn.style.borderColor = "var(--red)"; btn.style.color = "#fff"; msg.textContent = "上の枠の文面が、そのまま深井名義のコメントになる。よければもう一度押す。"; return; }
+    btn.disabled = true; msg.textContent = "投稿中…";
+    try { await blPost(issue, o.text); await updateDoc(doc(db, "episodes", ep.id), { postedAt: Date.now(), backlogKey: issue }); msg.textContent = "投稿した。"; }
+    catch (x) { msg.textContent = "投稿できなかった: " + x.message; btn.disabled = false; }
+    armed = false; btn.textContent = "Backlogに投稿"; btn.style = "";
+  };
 }
 
 /* ---------- AIチェックからの取り込み(ウルナンムがログイン済みのこのページで呼ぶ) ----------
