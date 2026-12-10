@@ -160,7 +160,7 @@ async function aiCall(key, ctx, lines) {
 async function aiFixTranscript(src, scriptText, onProg, e = ep) {
   const key = aiKey(); if (!key) throw new Error("先に「設定」でAnthropicのキーを入れて");
   const N = 80, changes = []; let skipped = 0, done = 0;
-  const ctx = `シリーズ: ${e.series || ""}\n回: ${e.no || ""} ${e.title || ""}\n出演: 深井龍之介、楊睿之(ヤンヤン)、樋口聖典\n` + (userDictText.trim() ? `\n決まっている言い換え:\n${userDictText.trim()}\n` : "") + (scriptText ? `\n===== 台本(正しい表記の拠りどころ) =====\n${scriptText.slice(0, 90000)}\n===== 台本ここまで =====\n` : "\n(台本はない。文脈だけで判断する)\n");
+  const ctx = `シリーズ: ${e.series || ""}\n回: ${e.no || ""} ${e.title || ""}\n出演: 深井龍之介、楊睿之(ヤンヤン)、樋口聖典\n` + (userDictText.trim() ? `\n決まっている言い換え:\n${userDictText.trim()}\n` : "") + (scriptText ? `\n===== 台本(正しい表記の拠りどころ) =====\n${scriptSlice(scriptText, src)}\n===== 台本ここまで =====\n` : "\n(台本はない。文脈だけで判断する)\n");
   const starts = []; for (let a = 0; a < src.length; a += N) starts.push(a);
   const one = async a => {
     const pre = src.slice(Math.max(0, a - 3), a).map(x => x.t).join(" ");
@@ -208,6 +208,65 @@ async function revertTx(id) {
   if (ep && ep.id === id) { ep = { ...ep, txFixed: false }; segs = fixTx(orig); }
 }
 async function aiRevert() { return revertTx(ep.id); }
+// 台本を自分で探す。台本のGoogleドキュメントは、ドライブの「01_本編」「03_特別編」などに「20260914_ピーター・ティールラジオ台本」のような名前(収録日_題)で置かれている
+const SCRIPT_FOLDERS = ["192ZNWmvawU4m4NaqVEUDN9wg-m0ZK4dn", "14LQbL_xiHuamWOnVV4wS6HzhWYbW6YpN"]; // 01_本編 / 03_特別編
+const SCRIPT_NG = /タイトル|概要欄|MTG|メモ|transcript|文字起こし|書き起こし|振り返り|参考文献|資料|コピー|テンプレ|勉強会|共有用|整理|インタビュー|読み合わせ|問いについて|議事録|チェック|カンペ|告知/i;
+const docUrl = id => `https://docs.google.com/document/d/${id}/edit`;
+const seriesParts = nm => String(nm || "").normalize("NFKC").split(/[と&＆・･\s_]+/).map(normName).filter(p => p.length >= 2);
+// 候補の中から、このシリーズの台本らしいものを1つ選ぶ(名前がシリーズ名と合い、かつ 台本の置き場にある・収録日で始まる・「台本」と付く のどれか)
+function pickScript(seriesName, docs) {
+  const nm = String(seriesName || "").replace(/^ショート\s*/, ""), key = normName(nm); if (!key) return null;
+  const parts = seriesParts(nm); let best = null;
+  for (const d of docs || []) {
+    const raw = String(d.name || ""); if (SCRIPT_NG.test(raw)) continue;
+    const dn = normName(raw); let sc = 0;
+    if (key.length >= 3 && dn.includes(key)) sc = 10;
+    else { const hit = parts.filter(p => p.length >= 3 && dn.includes(p)); if (!hit.length || hit.length < parts.length / 2) continue; sc = 6 * hit.length / parts.length; }
+    const inF = (d.parents || []).some(p => SCRIPT_FOLDERS.includes(p)), dated = /^\d{6,8}[_\-]/.test(raw), named = /台本/.test(raw);
+    if (!inF && !dated && !named) continue;
+    sc += (inF ? 5 : 0) + (dated ? 3 : 0) + (named ? 4 : 0);
+    if (!best || sc > best.sc || (sc === best.sc && String(d.modifiedTime || "") > String(best.d.modifiedTime || ""))) best = { sc, d };
+  }
+  return best ? best.d : null;
+}
+let scriptFolderDocs = null; const scriptCache = {};
+async function findScript(seriesName) {
+  const nm = String(seriesName || "").replace(/^ショート\s*/, ""), key = normName(nm); if (!key) return null;
+  if (key in scriptCache) return scriptCache[key];
+  const terms = new Set(); // ドライブの名前検索は区切りに弱いので、名前の一部でも引く(「ピーターティール」→「ピーター」「ティール」)
+  nm.normalize("NFKC").split(/[と&＆\s_]+/).forEach(p => { p = p.trim(); if (p.length >= 2) terms.add(p); });
+  seriesParts(nm).forEach(p => { terms.add(p); if (p.length >= 6) { terms.add(p.slice(0, 4)); terms.add(p.slice(-4)); } });
+  const DOC = "mimeType='application/vnd.google-apps.document' and trashed=false", qs = t => t.replace(/\\/g, "\\\\").replace(/'/g, "\\'"), F = "id,name,modifiedTime,parents";
+  const byName = driveList(`${DOC} and (${[...terms].slice(0, 8).map(t => `name contains '${qs(t)}'`).join(" or ")})`, F);
+  const inFolder = scriptFolderDocs ? Promise.resolve(scriptFolderDocs) : driveList(`${DOC} and (${SCRIPT_FOLDERS.map(f => `'${f}' in parents`).join(" or ")})`, F).then(l => (scriptFolderDocs = l));
+  const got = await Promise.allSettled([byName, inFolder]);
+  if (got.every(g => g.status === "rejected")) throw got[0].reason; // どちらも読めなかったときは「見つからない」と決めつけない
+  const seen = new Set(), all = got.flatMap(g => g.status === "fulfilled" ? g.value : []).filter(d => !seen.has(d.id) && seen.add(d.id));
+  return (scriptCache[key] = pickScript(nm, all));
+}
+// 台本が長いとき(何話分もある)は、この回の字幕といちばん言葉が重なる所を切り出す
+function scriptSlice(text, src, max = 90000) {
+  text = String(text || ""); if (text.length <= max) return text;
+  const RE = /[ァ-ヶー]{3,}|[一-龠々]{2,}|[A-Za-z]{4,}/g, words = new Set((src.map(x => x.t).join("\n").match(RE) || []));
+  const B = 5000, n = Math.ceil(text.length / B), sc = new Array(n).fill(0);
+  for (let i = 0; i < n; i++) { const seen = new Set(); for (const w of text.slice(i * B, (i + 1) * B).match(RE) || []) if (words.has(w) && !seen.has(w)) { seen.add(w); sc[i]++; } }
+  const W = Math.floor(max / B); let sum = 0, best = -1, at = 0;
+  for (let i = 0; i < n; i++) { sum += sc[i]; if (i >= W) sum -= sc[i - W]; if (i >= W - 1 && sum > best) { best = sum; at = i - W + 1; } }
+  return text.slice(at * B, at * B + max);
+}
+// この回の台本の文面を取る。リンクが決まっていなければ探して、見つけたら回に覚えさせる。quiet=裏で動くとき(ログインの窓は出さない)
+async function scriptTextFor(e, quiet) {
+  let url = e.scriptUrl || seriesScript(e.series), did = docIdOf(url), name = e.scriptUrl ? e.scriptName || "" : "", found = false;
+  if (!did) {
+    if (quiet && !driveToken) return { text: "", url: "", name: "" };
+    const d = await findScript(e.series); if (!d) return { text: "", url: "", name: "", none: true };
+    did = d.id; url = docUrl(d.id); name = d.name; found = true;
+  }
+  if (quiet && !driveToken) return { text: "", url, name };
+  const text = await (await gdrive(`files/${did}/export?mimeType=text/plain`)).text();
+  if (e.id && e.scriptUrl !== url) updateDoc(doc(db, "episodes", e.id), found ? { scriptUrl: url, scriptName: name, scriptAuto: true } : { scriptUrl: url }).catch(() => {});
+  return { text, url, name, found };
+}
 // 字幕が入ったら、確認なしでAIに直させる(キーが入っている端末だけ)。1本ずつ順番に、裏で進める
 const aiBusy = new Set(); let aiQ = Promise.resolve(), aiQn = 0, aiQd = 0, aiHalt = "";
 const deviceId = (() => { try { let d = sessionStorage.getItem("onsei-dev"); if (!d) { d = Math.random().toString(36).slice(2, 10); sessionStorage.setItem("onsei-dev", d); } return d; } catch (e) { return "x"; } })();
@@ -224,8 +283,8 @@ function queueAutoFix(id, eHint) {
       if (e.txFixing && Date.now() - e.txFixing < 10 * 60 * 1000 && e.txFixingBy !== deviceId) return; // ほかの端末が直している最中
       await updateDoc(doc(db, "episodes", id), { txFixing: Date.now(), txFixingBy: deviceId });
       const raw = await rawSegs(id, "transcript"); if (!raw.length) return;
-      let script = ""; const url = e.scriptUrl || seriesScript(e.series), did = docIdOf(url);
-      if (did) { try { script = await (await gdrive(`files/${did}/export?mimeType=text/plain`)).text(); } catch (x) {} }
+      for (let k = 0; k < 30 && !driveToken; k++) await new Promise(z => setTimeout(z, 500)); // 台本を読むにはドライブにつながっている必要がある。開いた直後は、音源の読み込みでつながるのを少し待つ
+      let script = ""; try { script = (await scriptTextFor(e, true)).text; } catch (x) {}
       const label = `${e.series || ""} ${e.no || ""}`.trim();
       const r = await aiFixTranscript(fixTx(raw), script, (a, n) => aiNote(`AIが字幕を直している(${aiQd + 1}/${aiQn}本目) ${label} ${Math.round(a / Math.max(1, n) * 100)}%`), e);
       await applyTxFix(id, r.changes, e);
@@ -250,8 +309,27 @@ window.onsei = {
   docText: async docId => (await (await gdrive(`files/${docId}/export?mimeType=text/plain`)).text()),
 };
 let aiOpen = false, aiState = { busy: false, msg: "", changes: null, skipped: 0 };
+let scFind = { ep: "", busy: false, msg: "" };
+// 台本の欄の下に出す一言(どの台本を使うか・探している最中か・見つからなかったか)
+function scNoteHtml() {
+  const sc = ep.scriptUrl || seriesScript(ep.series);
+  if (scFind.ep === ep.id && scFind.msg) return esc(scFind.msg);
+  if (sc) return ep.scriptUrl && ep.scriptName ? `使う台本: <a target="_blank" rel="noopener" href="${esc(sc)}">${esc(ep.scriptName)}</a>${ep.scriptAuto ? "(自動で見つけた)" : ""}` : "";
+  return driveToken ? "" : '台本は自動で探す。<button type="button" class="sm" id="aiFind">いま探す</button>';
+}
+async function kickFind() {
+  if (!ep || scFind.busy) return; const id = ep.id, e0 = ep;
+  const note = () => { const n = $("#aiScNote"); if (n && ep && ep.id === id) n.innerHTML = scNoteHtml(); };
+  scFind = { ep: id, busy: true, msg: "台本を探している…" }; note();
+  try {
+    const d = await findScript(e0.series);
+    if (d) { const up = { scriptUrl: docUrl(d.id), scriptName: d.name, scriptAuto: true }; await updateDoc(doc(db, "episodes", id), up).catch(() => {}); if (ep && ep.id === id) { ep = { ...ep, ...up }; const i = $("#aiScript"); if (i && !i.value.trim()) i.value = up.scriptUrl; } scFind = { ep: id, busy: false, msg: "" }; }
+    else scFind = { ep: id, busy: false, msg: "台本は見つからなかった。リンクを貼るか、空のままでも直せる。" };
+  } catch (x) { scFind = { ep: id, busy: false, msg: "台本を探せなかった: " + (x.message || x) }; }
+  note();
+}
 function aiPanel() {
-  const st = aiState, hasKey = !!aiKey(); let sc = ep.scriptUrl || ""; if (!sc) { try { sc = localStorage.getItem("onsei-script-" + normName(ep.series)) || ""; } catch (e) {} }
+  const st = aiState, hasKey = !!aiKey(); const sc = ep.scriptUrl || seriesScript(ep.series);
   if (st.changes) {
     return `<div class="card aip"><b>AIの直し: ${st.changes.length}か所</b>${st.skipped ? ` <span class="meta">言い換えの恐れがある${st.skipped}件は採らなかった</span>` : ""}
      <p class="sub">下が直す前と後。よければ保存する。保存すると、全員の画面でこの字幕になる(元の字幕は控えてあり、戻せる)。</p>
@@ -259,9 +337,10 @@ function aiPanel() {
      <div class="row" style="margin-top:10px">${st.changes.length ? '<button type="button" class="pri" id="aiSave">この内容で保存</button>' : ""}<button type="button" class="ghost" id="aiCancel">やめる</button><span class="meta" id="aiMsg">${esc(st.msg)}</span></div></div>`;
   }
   return `<div class="card aip"><b>AIで字幕を全部直す</b>
-    <p class="sub">字幕は、取り込んだときや初めて開いたときに、AIが自動で直す(確認なし)。ここは、台本を足してもう一度直したいときや、元に戻したいときに使う。こちらは保存の前に一覧を見せる。</p>
+    <p class="sub">字幕は、取り込んだときや初めて開いたときに、AIが自動で直す(確認なし)。台本も、ドライブから自動で探して使う。ここは、もう一度直したいときや、元に戻したいときに使う。こちらは保存の前に一覧を見せる。</p>
     ${hasKey ? "" : '<p class="sub" style="color:var(--red);font-weight:700">先に、右上の「設定」→「AIで字幕を直すためのキー」に、Anthropicのキーを入れて。</p>'}
-    <label style="margin-top:8px">台本のリンク <span class="hint">Googleドキュメント。空でも動くが、あるほうが正確</span><input id="aiScript" placeholder="https://docs.google.com/document/d/…" value="${esc(sc)}"></label>
+    <label style="margin-top:8px">台本 <span class="hint">ドライブから自動で探す。違っていたら、正しい台本のリンクに貼り替える</span><input id="aiScript" placeholder="https://docs.google.com/document/d/…" value="${esc(sc)}"></label>
+    <p class="meta" id="aiScNote" style="margin:4px 0 0">${scNoteHtml()}</p>
     <div class="row" style="margin-top:10px"><button type="button" class="pri" id="aiGo" ${hasKey && !st.busy ? "" : "disabled"}>この回の字幕を直す</button>${ep.txFixed ? '<button type="button" class="sm" id="aiUndo">AIで直す前の字幕に戻す</button>' : ""}<button type="button" class="ghost" id="aiClose">閉じる</button></div>
     <p class="meta" id="aiMsg">${esc(st.msg)}</p></div>`;
 }
@@ -270,15 +349,18 @@ function bindAi() {
   const on = (id, f) => { const el = $(id); if (el) el.onclick = f; };
   on("#aiClose", () => { aiOpen = false; aiState = { busy: false, msg: "", changes: null, skipped: 0 }; renderEp(); });
   on("#aiCancel", () => { aiState = { busy: false, msg: "", changes: null, skipped: 0 }; renderEp(); });
+  on("#aiFind", kickFind);
+  if (!aiState.changes && !docIdOf(ep.scriptUrl || seriesScript(ep.series)) && driveToken && !scFind.busy && scFind.ep !== ep.id) kickFind(); // 台本が決まっていなければ、開いたときに探しておく
   on("#aiGo", async () => {
-    const url = $("#aiScript").value.trim(); aiState.busy = true; $("#aiGo").disabled = true;
+    let url = $("#aiScript").value.trim(), found = ""; aiState.busy = true; $("#aiGo").disabled = true;
     try {
       let script = "";
+      if (!url) { msg("台本を探している…"); try { const d = await findScript(ep.series); if (d) { url = docUrl(d.id); found = d.name; } } catch (x) {} }
       if (url) {
         const did = docIdOf(url); if (!did) throw new Error("台本は、Googleドキュメントのリンクを貼って");
         msg("台本を読んでいる…"); script = await (await gdrive(`files/${did}/export?mimeType=text/plain`)).text();
         try { localStorage.setItem("onsei-script-" + normName(ep.series), url); } catch (x) {}
-        if (ep.scriptUrl !== url) updateDoc(doc(db, "episodes", ep.id), { scriptUrl: url }).catch(() => {});
+        if (ep.scriptUrl !== url) { const up = found ? { scriptUrl: url, scriptName: found, scriptAuto: true } : { scriptUrl: url, scriptName: "", scriptAuto: false }; updateDoc(doc(db, "episodes", ep.id), up).catch(() => {}); ep = { ...ep, ...up }; }
       }
       const r = await aiFixTranscript(segs, script, (a, n) => msg(`AIが読んでいる… ${a}/${n}行`));
       aiState = { busy: false, msg: "", changes: r.changes.sort((x, y) => x.i - y.i), skipped: r.skipped }; renderEp();
@@ -610,7 +692,7 @@ function renderNew() {
 function closeEpisode() { if (unsubItems) { unsubItems(); unsubItems = null; } $("#selPanel").hidden = true; if (cmt) closeComment(); }
 async function openEpisode(id) {
   if (ep && ep.id === id && view.name === "ep") return;
-  closeEpisode(); view = { name: "ep" }; tab = "tx"; aiOpen = false; aiState = { busy: false, msg: "", changes: null, skipped: 0 }; txQ = ""; txHits = []; txHit = -1;
+  closeEpisode(); view = { name: "ep" }; tab = "tx"; aiOpen = false; aiState = { busy: false, msg: "", changes: null, skipped: 0 }; txQ = ""; txHits = []; txHit = -1; fbCur = -1; fbOpen.clear(); fbFocus = null;
   ep = episodes.find(e => e.id === id);
   if (!ep) { const d = await getDoc(doc(db, "episodes", id)).catch(() => null); ep = d && d.exists() ? { id, ...d.data() } : { id }; }
   $("#app").innerHTML = `<p class="empty">開いている…</p>`;
@@ -879,20 +961,92 @@ function marksFor(i) { const s = segs[i]; return items.filter(x => x.kind === "m
 let txQ = "", txHits = [], txHit = -1;
 const reEsc = x => String(x).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 function calcHits() { const re = txQ ? new RegExp(reEsc(txQ), "i") : null; txHits = re ? segs.map((s, i) => re.test(s.t) ? i : -1).filter(i => i >= 0) : []; if (!txHits.length) txHit = -1; else if (txHit < 0 || txHit >= txHits.length) txHit = 0; }
+// 指摘(AI・橋本さん)を、字幕のどの行の下に出すかを決める。基本は時刻。指摘が引用した言葉(「…」)が近くの行に見つかれば、その行に寄せて、言葉に印を付ける
+const QSKIP = /[\s、。，．,.!?！？「」『』()（）・･…〜~～]/;
+function nzMap(t) { let s2 = ""; const ix = []; t = String(t || ""); for (let i = 0; i < t.length; i++) { const c = t[i]; if (QSKIP.test(c)) continue; s2 += (c.normalize("NFKC").toLowerCase()[0] || c); ix.push(i); } return { s: s2, ix }; }
+function lcs(a, b) { // いちばん長く続けて一致する部分。[長さ, bの中での始まり]
+  let best = 0, at = 0, prev = new Uint16Array(b.length + 1), cur = new Uint16Array(b.length + 1);
+  for (let i = 1; i <= a.length; i++) { for (let j = 1; j <= b.length; j++) { if (a[i - 1] === b[j - 1]) { const v = prev[j - 1] + 1; cur[j] = v; if (v > best) { best = v; at = j - v; } } else cur[j] = 0; } [prev, cur] = [cur, prev]; }
+  return [best, at];
+}
+function saidOf(f) { if (f.kind === "ai" && f.quote) return String(f.quote); const m = String(f.body || "").match(/「([^」]{2,})」/); return String(m ? m[1] : f.quote || "").replace(/[〜~～…]+$/, ""); }
+let fbPlaceKey = "", fbPlaceVal = null;
+function fbPlace() {
+  const th = fbThreads();
+  const key = segs.length + "|" + (segs[0]?.t || "") + "|" + (segs[segs.length - 1]?.t || "") + "|" + th.map(t => [t.head, ...t.kids].map(f => f.id + ":" + (f.start || 0) + ":" + String(f.body || "").length).join("+")).join(",");
+  const T = new Map(th.map(t => [t.head.id, t])); // 中身(判断など)は毎回いまのものを使う。覚えておくのは置き場所だけ
+  if (key === fbPlaceKey && fbPlaceVal) return { ...fbPlaceVal, T };
+  const by = new Map(), hl = new Map(), flat = [], nm = new Map();
+  const nz = i => { if (!nm.has(i)) nm.set(i, nzMap(segs[i].t)); return nm.get(i); };
+  const lineOf = t => { let i = 0; for (let k = 0; k < segs.length; k++) { if (segs[k].s <= t + 0.01) i = k; else break; } return i; };
+  if (segs.length) th.forEach(t => {
+    let line = -1;
+    [t.head, ...t.kids].forEach((f, n) => {
+      const st = f.start || 0, ti = lineOf(st), q = nzMap(saidOf(f)).s, bit = f.kind === "hashimoto" ? 4 : f.kind === "ai" ? 8 : 16; let li = ti;
+      if (q.length >= 3) {
+        const lo = st - 20, hi = Math.max(st, f.end || 0) + 20, cand = [];
+        for (let i = 0; i < segs.length; i++) { if (segs[i].e < lo) continue; if (segs[i].s > hi) break; cand.push(i); }
+        let hits = cand.map(i => { const p = nz(i).s.indexOf(q); return p >= 0 ? [i, p, q.length] : null; }).filter(Boolean);
+        if (hits.length) hits = [hits.sort((x, y) => Math.abs(x[0] - ti) - Math.abs(y[0] - ti))[0]];
+        else if (q.length >= 7) { // 書き起こしと一字一句は合わないことが多いので、長く重なる所を拾う(複数の行にまたがる引用も拾う)。短い重なりは別の発言にも当たるので採らない
+          const need = Math.max(7, Math.ceil(q.length * 0.6));
+          const part = cand.map(i => { const [n2, p] = lcs(q, nz(i).s); return [i, p, n2]; }).filter(x => x[2] >= need || x[2] >= 12);
+          if (part.length) { const top = part.slice().sort((x, y) => y[2] - x[2] || Math.abs(x[0] - ti) - Math.abs(y[0] - ti))[0]; hits = part.filter(x => Math.abs(x[0] - top[0]) <= 2); }
+        }
+        hits.forEach(([i, p, n2]) => { const L = nz(i); if (!hl.has(i)) hl.set(i, []); hl.get(i).push([L.ix[p], L.ix[p + n2 - 1] + 1, bit]); });
+        if (hits.length) li = Math.max(...hits.map(h => h[0]));
+      }
+      if (n === 0) line = li;
+    });
+    if (line < 0) return;
+    if (!by.has(line)) by.set(line, []); by.get(line).push(t.head.id); flat.push({ line, id: t.head.id, start: t.head.start || 0 });
+  });
+  flat.sort((x, y) => x.line - y.line || x.start - y.start);
+  fbPlaceKey = key; fbPlaceVal = { by, hl, flat }; return { ...fbPlaceVal, T };
+}
+const fbOpen = new Set(); let fbCur = -1, fbFocus = null;
+const TIME_HEAD = /^\s*[・\-*]?\s*\d{1,2}[:：]\d{2}(?:[:：]\d{2})?(?:\s*[〜~～\-–]\s*\d{1,2}[:：]\d{2}(?:[:：]\d{2})?)?\s*/;
+function fbNoteHtml(t) {
+  const h = t.head, judge = h.judge || t.kids.some(k => k.judge);
+  const part = f => `<div class="fbp who-${f.kind}"><div class="fbh"><span class="tag who-${f.kind}">${WHO[f.kind] || "他"}</span><button type="button" class="fbtime" data-fbseek="${f.start || 0}" aria-label="${fmt(f.start)}の少し前から再生">${fmt(f.start)}${(f.end || 0) - (f.start || 0) > 3.5 ? "〜" + fmt(f.end) : ""}</button></div><div class="fbt">${esc(String(f.body || f.instruction || "").replace(TIME_HEAD, "").trim())}</div></div>`;
+  return `<div class="fbn${fbOpen.has(h.id) ? " open" : ""}${h.decision ? " d-" + h.decision : ""}" data-fb="${esc(h.id)}">${[h, ...t.kids].map(part).join("")}<div class="fbs">${judge && !h.decision ? '<span class="tag warn">判断が要る</span>' : ""}${h.decision ? `<span class="tag ${h.decision === "採用" ? "ok" : h.decision === "保留" ? "org" : ""}">${h.decision}</span>${h.reply ? `<span class="fbr">${esc(h.reply)}</span>` : ""}` : '<span class="fbmore">押すと、採用・不採用を選べる</span>'}</div><div class="fbdec">${["採用", "不採用", "保留"].map(d => `<button type="button" class="sm${h.decision === d ? " on" : ""}" data-fbdec="${d}">${d}</button>`).join("")}<button type="button" class="sm ghost" data-fbgo>一言を足す</button></div></div>`;
+}
 function txListHtml() {
-  const fbAt = items.filter(x => x.kind !== "mine");
-  const qre = txQ ? new RegExp(reEsc(esc(txQ)), "gi") : null;
+  const P = fbPlace();
+  const qre = txQ ? new RegExp(reEsc(txQ), "gi") : null;
   return segs.map((s, i) => {
-    const ms = marksFor(i); let x = esc(s.t);
-    ms.forEach(m => { const q = esc(m.quote); if (q && x.includes(q)) x = x.replace(q, `<mark${m.type === "コメント" ? ' class="c"' : ""}>${q}</mark>`); });
-    if (qre) x = x.split(/(<[^>]+>)/).map(p => p.startsWith("<") ? p : p.replace(qre, m => `<span class="hit">${m}</span>`)).join("");
+    const ms = marksFor(i), txt = String(s.t || ""), fl = new Uint8Array(txt.length);
+    const put = (a, b, bit) => { for (let k = Math.max(0, a); k < Math.min(txt.length, b); k++) fl[k] |= bit; };
+    ms.forEach(m => { const p = m.quote ? txt.indexOf(m.quote) : -1; if (p >= 0) put(p, p + m.quote.length, m.type === "コメント" ? 2 : 1); });
+    (P.hl.get(i) || []).forEach(([a, b, bit]) => put(a, b, bit));
+    if (qre) { qre.lastIndex = 0; let m; while ((m = qre.exec(txt))) { if (!m[0]) { qre.lastIndex++; continue; } put(m.index, m.index + m[0].length, 32); } }
+    let x = "";
+    for (let a = 0; a < txt.length;) {
+      let b = a + 1; while (b < txt.length && fl[b] === fl[a]) b++;
+      const m = fl[a]; let h = esc(txt.slice(a, b));
+      if (m & 32) h = `<span class="hit">${h}</span>`;
+      if (m & 4) h = `<span class="hq who-hashimoto">${h}</span>`; else if (m & 8) h = `<span class="hq who-ai">${h}</span>`; else if (m & 16) h = `<span class="hq">${h}</span>`;
+      if (m & 1) h = `<mark>${h}</mark>`; else if (m & 2) h = `<mark class="c">${h}</mark>`;
+      x += h; a = b;
+    }
     const nx = segs[i + 1] ? segs[i + 1].s : Infinity;
     const cn = items.filter(c => c.kind === "mine" && c.type === "コメント" && (c.start || 0) >= s.s - 0.01 && (c.start || 0) < nx).map(c => `<span class="cnote"><span class="tag cm">コメント</span><span>${esc(c.note || c.instruction || "")}</span></span>`).join("");
-    const fs = fbAt.filter(f => (f.start || 0) >= s.s && (f.start || 0) < nx);
-    const bd = [...new Set(fs.map(f => f.kind))].map(k => `<span class="tag who-${k}">${WHO[k] || "他"}</span>`).join("");
-    return `<div class="seg${ms.some(m => m.type !== "コメント") ? " has" : ""}${cn ? " hasc" : ""}${txHit >= 0 && txHits[txHit] === i ? " qcur" : ""}" data-i="${i}"><span class="t" data-seek="${s.s}">${fmt(s.s)}</span><span class="xw"><span class="x">${x}</span>${cn}</span>${bd ? `<span class="fbb" data-gofb title="指摘を見る">${bd}</span>` : ""}</div>`;
+    const fn = (P.by.get(i) || []).map(id => P.T.get(id)).filter(Boolean).map(fbNoteHtml).join("");
+    return `<div class="seg${ms.some(m => m.type !== "コメント") ? " has" : ""}${cn ? " hasc" : ""}${fn ? " hasfb" : ""}${txHit >= 0 && txHits[txHit] === i ? " qcur" : ""}" data-i="${i}"><span class="t" data-seek="${s.s}">${fmt(s.s)}</span><span class="xw"><span class="x">${x}</span>${cn}${fn}</span></div>`;
   }).join("");
 }
+// 指摘から指摘へ移る(その少し前に再生位置も合わせる)
+function fbGo(d) {
+  const F = fbPlace().flat; if (!F.length) return;
+  if (fbCur < 0 || fbCur >= F.length) { const k = F.findIndex(x => x.line >= curSeg); fbCur = d > 0 ? (k < 0 ? 0 : k) : ((k < 0 ? F.length : k) - 1 + F.length) % F.length; }
+  else fbCur = (fbCur + d + F.length) % F.length;
+  const f = F[fbCur], el = document.querySelector(`.fbn[data-fb="${CSS.escape(f.id)}"]`);
+  if (audio.src) seek(Math.max(0, f.start - 2));
+  document.querySelectorAll(".fbn.flash").forEach(x => x.classList.remove("flash"));
+  if (el) { el.scrollIntoView({ block: "center" }); el.classList.add("flash"); setTimeout(() => el.classList.remove("flash"), 1400); }
+  drawFbNav();
+}
+function drawFbNav() { const l = $("#fbNl"); if (!l) return; const n = fbPlace().flat.length; l.textContent = fbCur >= 0 && fbCur < n ? `指摘 ${fbCur + 1}/${n}` : `指摘 ${n}件`; }
 // 行を対象にして、指示のパネルを開く(その行に入れてある指示も出す)
 function openLine(i) {
   const sg = segs[i]; if (!sg) return;
@@ -903,7 +1057,13 @@ function openLine(i) {
 function drawTxList() {
   const box = $("#tx"); if (!box) return;
   box.innerHTML = txListHtml();
-  box.querySelectorAll("[data-gofb]").forEach(el => el.onclick = () => { tab = "fb"; renderEp(); });
+  box.querySelectorAll("[data-fbseek]").forEach(el => el.onclick = ev => { ev.stopPropagation(); seek(Math.max(0, +el.dataset.fbseek - 2)); audio.play().catch(() => {}); });
+  box.querySelectorAll(".fbn").forEach(n => {
+    const id = n.dataset.fb;
+    n.onclick = () => { if (document.getSelection()?.toString()) return; n.classList.toggle("open") ? fbOpen.add(id) : fbOpen.delete(id); };
+    n.querySelectorAll("[data-fbdec]").forEach(b => b.onclick = ev => { ev.stopPropagation(); const it = items.find(x => x.id === id); if (!it || !ep) return; const d = b.dataset.fbdec, v = it.decision === d ? null : d; if (v) fbOpen.delete(id); updateDoc(doc(db, "episodes", ep.id, "items", id), { decision: v, decidedAt: Date.now() }); });
+    const g = n.querySelector("[data-fbgo]"); if (g) g.onclick = ev => { ev.stopPropagation(); fbFocus = id; tab = "fb"; $("#selPanel").hidden = true; renderEp(); };
+  });
   box.querySelectorAll("[data-seek]").forEach(el => el.onclick = () => { seek(+el.dataset.seek); audio.play().catch(() => {}); });
   const open = el => { if (document.getSelection()?.toString() || cmt) return; openLine(+el.closest(".seg").dataset.i); };
   // iPhoneなど指で使う端末: 行を押すと、その行全体を対象にする
@@ -932,10 +1092,11 @@ function renderTx() {
   calcHits();
   b.innerHTML = (aiOpen ? aiPanel() : "") + `<div class="txbar">
     <div class="txsearch"><input id="txQ" type="search" enterkeyhint="search" autocomplete="off" placeholder="字幕の中を検索" value="${esc(txQ)}"><span class="meta" id="txQn"></span><button type="button" class="sm" id="txQp" aria-label="前の場所へ">‹</button><button type="button" class="sm" id="txQx" aria-label="次の場所へ">›</button></div>
-    <div class="txtools"><button type="button" class="sm${cutPrev ? " on" : ""}" id="cutPrevBtn">${cutPrev ? "カット後を試聴中" : "カット後を試聴"}</button>${aiOpen ? "" : `<button type="button" class="sm" id="aiOpenBtn">${ep.txFixed ? "AIで直し済み ✓" : "AIで字幕を直す"}</button>`}<label class="follow"><input type="checkbox" id="follow" ${followOn ? "checked" : ""}> 再生に合わせて動かす</label></div>
-    <span class="meta">${COARSE ? "行を押すと指示を作れる(長押しで一部だけ選べる)。印の付いた行を押すと、入れた指示を直せる。時刻を押すとそこから再生。" : "文字を選ぶと、カット・差し替えの指示を作れる。印の付いた所を押すと、入れた指示を直せる。時刻を押すとそこから再生。"}</span></div>
+    <div class="txtools">${fbPlace().flat.length ? `<span class="fbnav"><button type="button" class="sm" id="fbPrev" aria-label="前の指摘へ">‹</button><span class="fbnl" id="fbNl"></span><button type="button" class="sm" id="fbNext" aria-label="次の指摘へ">›</button></span>` : ""}<button type="button" class="sm${cutPrev ? " on" : ""}" id="cutPrevBtn">${cutPrev ? "カット後を試聴中" : "カット後を試聴"}</button>${aiOpen ? "" : `<button type="button" class="sm" id="aiOpenBtn">${ep.txFixed ? "AIで直し済み ✓" : "AIで字幕を直す"}</button>`}<label class="follow"><input type="checkbox" id="follow" ${followOn ? "checked" : ""}> 再生に合わせて動かす</label></div>
+    <span class="meta">${COARSE ? "行を押すと指示を作れる(長押しで一部だけ選べる)。印の付いた行を押すと、入れた指示を直せる。時刻を押すとそこから再生。橋本さん・AIの指摘は、その発言の下に出る。" : "文字を選ぶと、カット・差し替えの指示を作れる。印の付いた所を押すと、入れた指示を直せる。時刻を押すとそこから再生。橋本さん・AIの指摘は、その発言の下に出る。"}</span></div>
   <div class="tx" id="tx"></div>`;
-  drawTxList(); drawTxCount();
+  drawTxList(); drawTxCount(); drawFbNav();
+  { const p = $("#fbPrev"), n = $("#fbNext"); if (p) p.onclick = () => fbGo(-1); if (n) n.onclick = () => fbGo(1); }
   $("#follow").onchange = e => { followOn = e.target.checked; };
   const ao = $("#aiOpenBtn"); if (ao) ao.onclick = () => { aiOpen = true; renderEp(); scrollTo(0, 0); };
   if (aiOpen) bindAi();
@@ -968,7 +1129,8 @@ function readSelection() {
   const txt = sel.toString().replace(/\s+/g, " ").trim(); if (!txt) return null;
   const segOf = n => (n.nodeType === 1 ? n : n.parentElement)?.closest?.(".seg");
   const a = segOf(sel.anchorNode), f = segOf(sel.focusNode); if (!a || !f || !$("#tx")?.contains(a)) return null;
-  let i1 = +a.dataset.i, i2 = +f.dataset.i, o1 = sel.anchorOffset, o2 = sel.focusOffset;
+  const offIn = (row, node, off) => { const x = row.querySelector(".x"); if (!x) return 0; if (!x.contains(node)) return x.compareDocumentPosition(node) & Node.DOCUMENT_POSITION_FOLLOWING ? x.textContent.length : 0; const r = document.createRange(); r.selectNodeContents(x); try { r.setEnd(node, off); } catch (e) { return 0; } return r.toString().length; };
+  let i1 = +a.dataset.i, i2 = +f.dataset.i, o1 = offIn(a, sel.anchorNode, sel.anchorOffset), o2 = offIn(f, sel.focusNode, sel.focusOffset);
   if (i1 > i2 || (i1 === i2 && o1 > o2)) [i1, i2, o1, o2] = [i2, i1, o2, o1];
   const at = (i, off) => { const s = segs[i]; const L = Math.max(1, s.t.length); if (s.w && s.w.length) { let c = 0; for (const w of s.w) { c += String(w[2]).length; if (c >= off) return w[0]; } } return s.s + (s.e - s.s) * Math.min(1, off / L); };
   return { start: at(i1, o1), end: Math.max(at(i2, o2), at(i1, o1) + 0.5), quote: txt.slice(0, 200), i1, i2 };
@@ -1032,6 +1194,8 @@ function whoOf(t) { return t.head.kind === "ai" ? (t.kids.length ? "AI＋橋本"
 function renderFb() {
   const b = $("#tabBody");
   const th = fbThreads();
+  const goT = fbFocus ? th.find(t => t.head.id === fbFocus || t.kids.some(k => k.id === fbFocus)) : null; fbFocus = null;
+  if (goT) { fltKind.clear(); fltDec.clear(); fltWho.clear(); }
   const cats = [...new Set(th.map(t => t.head.type))];
   const whos = ["AI＋橋本", "AIだけ", "橋本だけ", "その他"].filter(w => th.some(t => whoOf(t) === w));
   let list = th.filter(t => (!fltKind.size || fltKind.has(t.head.type)) && (!fltDec.size || fltDec.has(t.head.decision || "未判断")) && (!fltWho.size || fltWho.has(whoOf(t))));
@@ -1053,6 +1217,7 @@ function renderFb() {
   const ba = $("#bulkAdopt"); if (ba) ba.onclick = async () => { const note = $("#bulkNote").value.trim(); const bt = writeBatch(db); list.filter(t => !t.head.decision).forEach(t => bt.update(doc(db, "episodes", ep.id, "items", t.head.id), { decision: "採用", reply: note, decidedAt: Date.now() })); await bt.commit(); };
   b.querySelectorAll("[data-re]").forEach(x => x.onchange = () => updateDoc(doc(db, "episodes", ep.id, "items", x.dataset.re), { re: x.value }));
   bindItems(b);
+  if (goT) { const c = b.querySelector(`.item[data-id="${CSS.escape(goT.head.id)}"]`); if (c) { c.scrollIntoView({ block: "center" }); c.classList.add("flash"); setTimeout(() => c.classList.remove("flash"), 1400); c.querySelector("[data-reply]")?.focus({ preventScroll: true }); } }
 }
 // 橋本さんの指摘を、どのAI指摘への返事にするかの選択(前後90秒のAI指摘から選ぶ)
 function reSelect(h, cur) {

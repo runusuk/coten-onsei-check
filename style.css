@@ -103,7 +103,6 @@ a.ep{color:inherit;text-decoration:none;display:grid;grid-template-columns:auto 
 .seg{display:flex;gap:10px;padding:7px 8px;border-radius:10px;margin:0 -8px;transition:color .2s}
 .seg .t{font-size:11px;font-weight:500;color:var(--mute);font-variant-numeric:tabular-nums;min-width:3.2em;min-height:32px;padding:9px 0 0;cursor:pointer;user-select:none;-webkit-user-select:none}
 .seg .x{flex:1;user-select:text;-webkit-user-select:text}
-.seg .fbb{display:flex;gap:3px;align-items:flex-start;padding-top:7px;cursor:pointer;user-select:none;-webkit-user-select:none}
 .seg.cur{background:var(--soft)}
 body.playing .seg:not(.cur) .x{color:var(--mute)}
 .seg.has{box-shadow:inset 3px 0 0 var(--red)}
@@ -367,3 +366,31 @@ html[data-plain] .tx .seg mark.c{background:var(--soft2);color:inherit;text-deco
 .nextep{flex:none;font-size:13px;font-weight:700;color:var(--acc);text-decoration:none;white-space:nowrap;padding:12px 0 12px 8px}
 .stale{margin:8px 0 0;padding:8px 12px;border-radius:12px;background:color-mix(in srgb,var(--warn) 16%,transparent);font-size:13px;line-height:1.6}
 .inboxrow{margin:18px 0 0;text-align:center}
+
+/* 字幕の上に出す、橋本さん・AIの指摘。どの発言への指摘かが、その場で分かるようにする */
+.fbn{display:flex;flex-direction:column;gap:6px;margin:5px 0 3px;padding:9px 10px;border-radius:12px;background:light-dark(#fff,#14161b);color:light-dark(#15171c,#f2f3f5);font-size:14px;font-weight:500;line-height:1.55;letter-spacing:0;cursor:pointer;user-select:none;-webkit-user-select:none;-webkit-tap-highlight-color:transparent}
+.fbp{--c:var(--mute);border-left:4px solid var(--c);padding-left:9px}
+.fbp.who-hashimoto{--c:var(--hs)}.fbp.who-ai{--c:var(--ai)}
+.fbh{display:flex;gap:4px;align-items:center}
+button.fbtime{min-height:32px;padding:0 6px;background:none;border-radius:8px;font-size:12.5px;font-weight:800;color:var(--c);font-variant-numeric:tabular-nums;text-decoration:underline;text-decoration-color:color-mix(in srgb,var(--c) 40%,transparent);text-underline-offset:3px}
+button.fbtime:active{background:color-mix(in srgb,var(--c) 14%,transparent)}
+.fbt{white-space:pre-line;overflow-wrap:anywhere;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:8;overflow:hidden}
+.fbn.open .fbt{display:block}
+.fbs{display:flex;gap:6px;align-items:center;flex-wrap:wrap;font-size:12px;line-height:1.4}
+.fbmore,.fbr{color:light-dark(#6a717d,#99a0ac)}
+.fbmore{font-weight:700}
+.fbn.open .fbmore{display:none}
+.fbdec{display:none;gap:8px;flex-wrap:wrap}
+.fbn.open .fbdec{display:flex}
+.fbn.d-不採用{opacity:.62}
+.fbn.flash,.item.flash{outline:3px solid #ffe066;outline-offset:2px}
+.tx .fbn .tag{background:color-mix(in srgb,var(--c) 15%,transparent);color:var(--c)}
+html[data-plain] .tx .fbn{background:var(--card);color:inherit}
+/* 指摘が引用した言葉 */
+.seg .hq{--c:var(--mute);border-radius:4px;padding:1px 0;background:light-dark(#fff,#14161b);color:var(--c);-webkit-box-decoration-break:clone;box-decoration-break:clone}
+.seg .hq.who-hashimoto{--c:var(--hs)}.seg .hq.who-ai{--c:var(--ai)}
+html[data-plain] .tx .seg .hq{background:color-mix(in srgb,var(--c) 16%,transparent);color:inherit;box-shadow:inset 0 -2px 0 var(--c)}
+.seg mark .hq{background:none;color:inherit;box-shadow:inset 0 -2px 0 currentColor}
+/* 指摘から指摘へ */
+.fbnav{display:inline-flex;align-items:center;gap:2px;flex:none}
+.fbnav .fbnl{min-width:5.6em;text-align:center;font-size:13px;font-weight:800;font-variant-numeric:tabular-nums;white-space:nowrap}
