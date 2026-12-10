@@ -47,6 +47,10 @@
   <textarea id="dictText" placeholder="1行に1つ。まちがい→正しい&#10;例: カール趣味→カール・シュミット" style="min-height:110px;font-size:14px"></textarea>
   <div class="row"><button type="button" class="sm pri" id="dictSave">辞書を保存</button><span class="meta" id="dictMsg"></span></div>
   <p class="hint">字幕の聞き間違いを、表示するときに自動で言い換える。「古典ラジオ→COTEN RADIO」「株式会社古典→株式会社COTEN」「樋口・深井・ヤンヤンの名前」などは最初から入っている。ここに足した分は、全員の画面に効く。</p>
+  <p class="lbl">Backlogに投稿するためのキー(BacklogのAPIキー) <span id="blKeyTag" class="tag"></span></p>
+  <div id="blKeySaved" class="keybox ok" hidden><span class="kb1">✓ 保存済み</span><span class="meta" id="blKeyTail"></span><span class="kbbtn"><button type="button" class="sm" id="blKeyChange">入れ替える</button><button type="button" class="sm ghost" id="blKeyDel">消す</button></span></div>
+  <div id="blKeyEmpty" class="keybox"><div class="row"><input id="blKeyIn" type="password" autocomplete="off" placeholder="Backlogの「個人設定 → API」で作ったキーを貼る" style="flex:1 1 200px"><button type="button" class="sm pri" id="blKeySave">保存</button></div></div>
+  <p class="hint">キーはこの端末の中にだけ保存される。Backlogへの投稿と、取り込むときの課題キーの自動入力に使う。</p>
   <p class="lbl">AIで字幕を直すためのキー(Anthropic) <span id="aiKeyTag" class="tag"></span></p>
   <div id="aiKeySaved" class="keybox ok" hidden><span class="kb1">✓ 保存済み</span><span class="meta" id="aiKeyTail"></span><span class="kbbtn"><button type="button" class="sm" id="aiKeyChange">入れ替える</button><button type="button" class="sm ghost" id="aiKeyDel">消す</button></span></div>
   <p id="aiKeyWarn" class="keywarn" hidden></p>

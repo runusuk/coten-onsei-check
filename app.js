@@ -1233,7 +1233,17 @@ async function renderSaved() {
   el.innerHTML = all.length ? all.map(x => { const e = episodes.find(y => y.driveFileId === x.k); return `<div class="srow"><span>${e ? esc(`${e.series || ""} ${e.no || ""}`.trim()) : "(一覧にないエピソード)"} <span class="meta">${mb(x.size)}</span></span><button type="button" class="sm ghost" data-rm="${esc(x.k)}">端末から消す</button></div>`; }).join("") + `<div class="meta">合計 ${mb(all.reduce((a, x) => a + x.size, 0))}</div>` : '<span class="meta">まだ保存された音源はない。</span>';
   el.querySelectorAll("[data-rm]").forEach(b => b.onclick = async () => { await idbDel(b.dataset.rm); if (ep && ep.driveFileId === b.dataset.rm) { offlineHas = false; setAStat("音源: 端末から消した(いまは再生できる。次に開くとまた保存される)"); } await renderSaved(); if (view.name === "home") renderHome(); });
 }
-$("#setBtn").onclick = () => { applyTheme(curTheme()); renderSaved(); $("#dictText").value = userDictText; $("#dictMsg").textContent = ""; aiKeyEdit = false; aiKeyStat(); $("#setDlg").showModal(); };
+$("#setBtn").onclick = () => { applyTheme(curTheme()); renderSaved(); $("#dictText").value = userDictText; $("#dictMsg").textContent = ""; aiKeyEdit = false; aiKeyStat(); blKeyEdit = false; blKeyStat(); $("#setDlg").showModal(); };
+let blKeyEdit = false;
+const blKeyStat = () => {
+  const k = blKey(), saved = !!k && !blKeyEdit;
+  $("#blKeyTag").textContent = k ? "保存済み" : "未保存"; $("#blKeyTag").className = "tag " + (k ? "ok" : "warn");
+  $("#blKeySaved").hidden = !saved; $("#blKeyEmpty").hidden = saved;
+  $("#blKeyTail").textContent = k ? `末尾 …${k.slice(-4)} / ${k.length}文字` : "";
+};
+$("#blKeySave").onclick = () => { const v = $("#blKeyIn").value.replace(/[\s\u200B-\u200D\uFEFF`"'「」]/g, ""); if (!v) { $("#blKeyIn").focus(); return; } try { localStorage.setItem("onsei-backlog-key", v); } catch (e) {} $("#blKeyIn").value = ""; blKeyEdit = false; blKeyStat(); if (view.name === "ep") renderEp(); };
+$("#blKeyChange").onclick = () => { blKeyEdit = true; blKeyStat(); $("#blKeyIn").focus(); };
+$("#blKeyDel").onclick = () => { try { localStorage.removeItem("onsei-backlog-key"); } catch (e) {} blKeyEdit = false; blKeyStat(); if (view.name === "ep") renderEp(); };
 let aiKeyEdit = false;
 const aiKeyStat = () => {
   const k = aiKey(), saved = !!k && !aiKeyEdit;
