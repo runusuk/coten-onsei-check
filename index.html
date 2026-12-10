@@ -9,7 +9,7 @@
 <link rel="icon" href="icon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="icon.svg">
 <link rel="stylesheet" href="style.css">
-<script>try{var t=localStorage.getItem("onsei-theme");if(t==="light"||t==="dark")document.documentElement.style.colorScheme=t}catch(e){}</script>
+<script>try{var t=localStorage.getItem("onsei-theme");if(t==="light"||t==="dark")document.documentElement.style.colorScheme=t;var h=localStorage.getItem("onsei-hue");if(h){document.documentElement.style.setProperty("--h",h==="mono"?"0":h);document.documentElement.style.setProperty("--cm",h==="mono"?"0":"1")}}catch(e){}</script>
 </head>
 <body>
 <header class="top">
@@ -25,7 +25,17 @@
     <button type="button" class="sm" data-theme="light">ライト(白)</button>
     <button type="button" class="sm" data-theme="dark">ダーク(黒)</button>
   </div>
-  <p class="hint">この端末だけに保存される。Mac・Windows・iPhoneで別々に選べる。</p>
+  <p class="lbl">テーマの色</p>
+  <div class="swatches" id="hueRow">
+    <button type="button" class="sw" data-hue="195" style="--sh:195" aria-label="ターコイズ"></button>
+    <button type="button" class="sw" data-hue="255" style="--sh:255" aria-label="ブルー"></button>
+    <button type="button" class="sw" data-hue="300" style="--sh:300" aria-label="パープル"></button>
+    <button type="button" class="sw" data-hue="350" style="--sh:350" aria-label="ピンク"></button>
+    <button type="button" class="sw" data-hue="45" style="--sh:45" aria-label="オレンジ"></button>
+    <button type="button" class="sw" data-hue="150" style="--sh:150" aria-label="グリーン"></button>
+    <button type="button" class="sw" data-hue="mono" style="--sh:0;--scm:0" aria-label="モノクロ"></button>
+  </div>
+  <p class="hint">色の設定は、この端末だけに保存される。Mac・Windows・iPhoneで別々に選べる。</p>
   <p class="lbl">この端末に保存した音源</p>
   <div id="savedList" class="saved"></div>
   <p class="hint">エピソードを開くと、音源は自動でこの端末に保存され、次からはネットがなくても再生できる。iPhoneは、このアプリを1週間ほど開かないと保存分を消すことがある。そのときは、ネットにつないで開き直せばまた保存される。</p>

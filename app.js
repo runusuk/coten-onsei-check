@@ -242,19 +242,21 @@ const pPlay = $("#pPlay");
 pPlay.onclick = () => audio.paused ? audio.play().catch(() => banner("再生できなかった。もう一度押して。")) : audio.pause();
 $("#pBack").onclick = () => audio.currentTime = Math.max(0, audio.currentTime - 5);
 $("#pFwd").onclick = () => audio.currentTime = Math.min(audio.duration || 0, audio.currentTime + 5);
-$("#pSeek").oninput = e => { if (audio.duration) audio.currentTime = audio.duration * e.target.value / 1000; };
-$("#pRate").oninput = e => { audio.playbackRate = +e.target.value; $("#pRateV").textContent = (+e.target.value).toFixed(2) + "x"; try { localStorage.setItem("onsei-rate", e.target.value); } catch (x) {} };
+$("#pSeek").oninput = e => { e.target.style.setProperty("--p", (e.target.value / 10) + "%"); if (audio.duration) audio.currentTime = audio.duration * e.target.value / 1000; };
+const rateFill = () => $("#pRate").style.setProperty("--p", ((+$("#pRate").value - 1) * 100) + "%");
+$("#pRate").oninput = e => { rateFill(); audio.playbackRate = +e.target.value; $("#pRateV").textContent = (+e.target.value).toFixed(2) + "x"; try { localStorage.setItem("onsei-rate", e.target.value); } catch (x) {} };
 $("#pRateBtn").onclick = () => { const o = $("#speedPop").classList.toggle("open"); $("#pRateBtn").setAttribute("aria-expanded", o); };
 $("#pRate1").onclick = () => { $("#pRate").value = 1; $("#pRate").dispatchEvent(new Event("input")); };
 document.addEventListener("pointerdown", e => { if (!e.target.closest(".speed")) { $("#speedPop").classList.remove("open"); $("#pRateBtn").setAttribute("aria-expanded", "false"); } });
 try { const r = localStorage.getItem("onsei-rate"); if (r) { $("#pRate").value = r; $("#pRateV").textContent = (+r).toFixed(2) + "x"; } } catch (x) {}
+rateFill();
 audio.onloadedmetadata = () => { $("#pDur").textContent = fmt(audio.duration || 0); };
 audio.onplay = () => { pPlay.textContent = "❚❚"; pPlay.setAttribute("aria-label", "止める"); document.body.classList.add("playing"); if ("mediaSession" in navigator) navigator.mediaSession.playbackState = "playing"; };
 audio.onpause = () => { pPlay.textContent = "▶"; pPlay.setAttribute("aria-label", "再生"); document.body.classList.remove("playing"); if ("mediaSession" in navigator) navigator.mediaSession.playbackState = "paused"; };
 audio.ontimeupdate = () => {
   const t = audio.currentTime, d = audio.duration || 0;
   $("#pCur").textContent = fmt(t); $("#pDur").textContent = fmt(d);
-  if (d) $("#pSeek").value = Math.round(t / d * 1000);
+  if (d) { $("#pSeek").value = Math.round(t / d * 1000); $("#pSeek").style.setProperty("--p", (t / d * 100) + "%"); }
   if (tab === "tx" && segs.length) {
     let i = curSeg; if (i < 0 || !segs[i] || t < segs[i].s || t >= (segs[i + 1]?.s ?? 1e9)) { i = segs.findIndex((s, k) => t >= s.s && t < (segs[k + 1]?.s ?? 1e9)); }
     if (i !== curSeg) { document.querySelector(".seg.cur")?.classList.remove("cur"); curSeg = i; const el = document.querySelector(`.seg[data-i="${i}"]`); if (el) { el.classList.add("cur"); if ($("#follow")?.checked) el.scrollIntoView({ block: "center", behavior: "smooth" }); } }
@@ -602,3 +604,12 @@ $("#setClose").onclick = () => $("#setDlg").close();
 document.querySelectorAll("#themeRow [data-theme]").forEach(b => b.onclick = () => { try { localStorage.setItem("onsei-theme", b.dataset.theme); } catch (e) {} applyTheme(b.dataset.theme); });
 matchMedia("(prefers-color-scheme: dark)").addEventListener?.("change", () => applyTheme(curTheme()));
 applyTheme(curTheme());
+
+/* ---------- 設定(テーマの色) ---------- */
+function curHue() { try { return localStorage.getItem("onsei-hue") || "195"; } catch (e) { return "195"; } }
+function applyHue(h) {
+  const r = document.documentElement.style; r.setProperty("--h", h === "mono" ? "0" : h); r.setProperty("--cm", h === "mono" ? "0" : "1");
+  document.querySelectorAll("#hueRow [data-hue]").forEach(b => b.classList.toggle("on", b.dataset.hue === h));
+}
+document.querySelectorAll("#hueRow [data-hue]").forEach(b => b.onclick = () => { try { localStorage.setItem("onsei-hue", b.dataset.hue); } catch (e) {} applyHue(b.dataset.hue); });
+applyHue(curHue());
