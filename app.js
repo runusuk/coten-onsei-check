@@ -608,7 +608,8 @@ applyTheme(curTheme());
 /* ---------- 設定(テーマの色) ---------- */
 function curHue() { try { return localStorage.getItem("onsei-hue") || "195"; } catch (e) { return "195"; } }
 function applyHue(h) {
-  const r = document.documentElement.style; r.setProperty("--h", h === "mono" ? "0" : h); r.setProperty("--cm", h === "mono" ? "0" : "1");
+  const r = document.documentElement.style; document.documentElement.toggleAttribute("data-plain", h === "white");
+  if (h === "white") { r.removeProperty("--h"); r.removeProperty("--cm"); } else { r.setProperty("--h", h === "mono" ? "0" : h); r.setProperty("--cm", h === "mono" ? "0" : "1"); }
   document.querySelectorAll("#hueRow [data-hue]").forEach(b => b.classList.toggle("on", b.dataset.hue === h));
 }
 document.querySelectorAll("#hueRow [data-hue]").forEach(b => b.onclick = () => { try { localStorage.setItem("onsei-hue", b.dataset.hue); } catch (e) {} applyHue(b.dataset.hue); });

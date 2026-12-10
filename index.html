@@ -9,7 +9,7 @@
 <link rel="icon" href="icon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="icon.svg">
 <link rel="stylesheet" href="style.css">
-<script>try{var t=localStorage.getItem("onsei-theme");if(t==="light"||t==="dark")document.documentElement.style.colorScheme=t;var h=localStorage.getItem("onsei-hue");if(h){document.documentElement.style.setProperty("--h",h==="mono"?"0":h);document.documentElement.style.setProperty("--cm",h==="mono"?"0":"1")}}catch(e){}</script>
+<script>try{var t=localStorage.getItem("onsei-theme");if(t==="light"||t==="dark")document.documentElement.style.colorScheme=t;var h=localStorage.getItem("onsei-hue");if(h==="white"){document.documentElement.setAttribute("data-plain","")}else if(h){document.documentElement.style.setProperty("--h",h==="mono"?"0":h);document.documentElement.style.setProperty("--cm",h==="mono"?"0":"1")}}catch(e){}</script>
 </head>
 <body>
 <header class="top">
@@ -34,6 +34,7 @@
     <button type="button" class="sw" data-hue="45" style="--sh:45" aria-label="オレンジ"></button>
     <button type="button" class="sw" data-hue="150" style="--sh:150" aria-label="グリーン"></button>
     <button type="button" class="sw" data-hue="mono" style="--sh:0;--scm:0" aria-label="モノクロ"></button>
+    <button type="button" class="sw white" data-hue="white" aria-label="白"></button>
   </div>
   <p class="hint">色の設定は、この端末だけに保存される。Mac・Windows・iPhoneで別々に選べる。</p>
   <p class="lbl">この端末に保存した音源</p>

@@ -241,3 +241,18 @@ body.playing .tx .seg:not(.cur) .x{color:rgb(255 255 255/.58)}
 .sw{width:44px;min-width:44px;height:44px;min-height:44px;padding:0;border-radius:50%;background:oklch(.55 calc(.13*var(--scm,1)) var(--sh));box-shadow:0 0 0 0 transparent}
 .sw:active{background:oklch(.55 calc(.13*var(--scm,1)) var(--sh));opacity:.8}
 .sw.on{background:oklch(.55 calc(.13*var(--scm,1)) var(--sh));box-shadow:0 0 0 3px var(--bg),0 0 0 6px var(--ink)}
+
+/* テーマ「白」: 色の面を使わず、白(ダークでは黒)の地に黒い文字で読む */
+html[data-plain]{--cm:0;--acc:var(--ink);--acc-ink:var(--bg)}
+html[data-plain] .tx{background:none;color:inherit;padding:0;border-radius:0}
+html[data-plain] .tx ::selection{background:color-mix(in srgb,var(--ai) 30%,transparent)}
+html[data-plain] .tx .seg .t{color:var(--mute)}
+html[data-plain] .tx .seg.cur{background:var(--soft)}
+html[data-plain] .tx .seg.sel{background:var(--soft2)}
+html[data-plain] body.playing .tx .seg:not(.cur) .x{color:var(--mute)}
+html[data-plain] .tx .seg.has{box-shadow:inset 3px 0 0 var(--red)}
+html[data-plain] .tx .seg mark{background:var(--cut);color:inherit;text-decoration-color:var(--red)}
+html[data-plain] .tx .tag{background:color-mix(in srgb,var(--c) 14%,transparent);color:var(--c)}
+.sw.white,.sw.white:active,.sw.white.on{background:#fff}
+.sw.white{box-shadow:inset 0 0 0 1.5px #c9ccd2}
+.sw.white.on{box-shadow:inset 0 0 0 1.5px #c9ccd2,0 0 0 3px var(--bg),0 0 0 6px var(--ink)}
