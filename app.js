@@ -124,7 +124,7 @@ function renderHome() {
   $("#player").hidden = true;
   const by = {}; episodes.forEach(e => (by[e.series || "(シリーズなし)"] ??= []).push(e));
   $("#app").innerHTML = `<div class="row" style="justify-content:space-between"><h1>エピソード</h1><a class="btn pri" href="#new">＋ 追加</a></div>` +
-    (episodes.length ? Object.entries(by).map(([s, eps]) => `<section class="series"><h2>${esc(s)}</h2>${eps.sort((a, b) => String(a.no).localeCompare(String(b.no), "ja", { numeric: true })).map(e => `<a class="ep" href="#ep-${esc(e.id)}"><span class="no">${esc(e.no || "")}</span><span class="epm"><span class="ept">${esc(e.title || "(タイトルなし)")}</span><span class="meta">${e.duration ? fmt(e.duration) : "長さ不明"}${e.backlogKey ? " ・ " + esc(String(e.backlogKey).replace(/^.*-/, "#")) : ""}</span><span class="flags">${e.chunks ? '<span class="tag ok">文字起こしあり</span>' : '<span class="tag warn">文字起こしなし</span>'}${e.ver ? `<span class="tag">第${e.ver}版</span>` : ""}${savedKeys.has(e.driveFileId) ? '<span class="tag">端末に保存済み</span>' : ""}${e.done ? '<span class="tag">確認済み</span>' : ""}</span></span><span class="chev" aria-hidden="true">›</span></a>`).join("")}</section>`).join("") : `<p class="empty">まだエピソードがない。「＋ 追加」から作って。</p>`);
+    (episodes.length ? Object.entries(by).map(([s, eps]) => `<section class="series"><h2>${esc(s)}</h2>${eps.sort((a, b) => String(a.no).localeCompare(String(b.no), "ja", { numeric: true })).map(e => `<a class="ep" href="#ep-${esc(e.id)}"><span class="no">${esc(e.no || "")}</span><span class="epm"><span class="ept">${esc(e.title || "(タイトルなし)")}</span><span class="meta">${e.duration ? fmt(e.duration) : "長さ不明"}${e.backlogKey ? " ・ " + esc(String(e.backlogKey).replace(/^.*-/, "#")) : ""}</span><span class="flags">${e.chunks ? '<span class="tag ok">文字起こしあり</span>' : '<span class="tag warn">文字起こしなし</span>'}${e.ver ? `<span class="tag">第${e.ver}版</span>` : ""}${e.titleProv ? '<span class="tag org">題名は案</span>' : ""}${savedKeys.has(e.driveFileId) ? '<span class="tag">端末に保存済み</span>' : ""}${e.done ? '<span class="tag">確認済み</span>' : ""}</span></span><span class="chev" aria-hidden="true">›</span></a>`).join("")}</section>`).join("") : `<p class="empty">まだエピソードがない。「＋ 追加」から作って。</p>`);
 }
 /* ---------- 追加: フォルダからまとめて取り込む ---------- */
 const TX_FOLDER = "1lweRhqEZpEZXpmHC15KpL7v1EPjn6rr-"; // 共有ドライブ「coten radio 文字起こし」(放送済みの回のTSV)
@@ -177,6 +177,34 @@ async function blFindKeys(seriesName) {
 }
 const pickBl = (list, c) => { const re = new RegExp("(^|[^0-9])0*" + c.n + "([^0-9]|$)"); const hit = list.find(i => normName(i.summary).includes(normName(c.name)) && re.test(i.summary.replace(/CR_EDITING_UPLOADING-\d+/g, ""))); return hit ? hit.key : ""; };
 
+// 放送前の回の題名: 政光さんのドキュメント「〇〇 タイトル＆概要欄」から取る(★=決定、◎=案)
+function parseTitleDoc(text) {
+  const out = {}; let cur = null;
+  for (const raw of String(text).replace(/^\uFEFF/, "").replace(/\r/g, "").split("\n")) {
+    const l = raw.trim(); if (!l) continue;
+    if (/^概要欄/.test(l)) break;
+    const n = l.match(/^[#＃]?\s*(\d{1,2})\s*$/); if (n) { cur = +n[1]; continue; }
+    if (/^番外編/.test(l)) { cur = null; continue; }
+    const m = l.match(/^([★◎])\s*(.+)$/); if (!m || cur === null) continue;
+    const o = out[cur] ??= { star: "", first: "" };
+    if (m[1] === "★") o.star ||= m[2].trim(); else o.first ||= m[2].trim();
+  }
+  return out;
+}
+let titleDocs = null; const titleCache = {};
+async function titlesFor(seriesName) {
+  const key = normName(seriesName); if (titleCache[key]) return titleCache[key];
+  try {
+    titleDocs ??= await driveList("name contains 'タイトル' and mimeType='application/vnd.google-apps.document' and trashed=false", "id,name,modifiedTime");
+    // 「アベドとユヌス」と「ユヌスとアベド」のように順番が違っても拾えるよう、名前を「と」で分けて照らす
+    const parts = String(seriesName).normalize("NFKC").split(/[と&＆・\s_]+/).map(normName).filter(p => p.length >= 2);
+    const hit = titleDocs.filter(d => { const dn = normName(d.name); return dn.includes(key) || (parts.length && parts.every(p => dn.includes(p))); }).sort((a, b) => String(b.modifiedTime).localeCompare(String(a.modifiedTime)))[0];
+    if (!hit) return (titleCache[key] = {});
+    const t = await (await gdrive(`files/${hit.id}/export?mimeType=text/plain`)).text();
+    return (titleCache[key] = parseTitleDoc(t));
+  } catch (e) { return {}; }
+}
+
 let cand = [], candMsg = "";
 async function scanFolder(link) {
   const fid = folderIdOf(link); if (!fid) throw new Error("フォルダのリンクを貼って(https://drive.google.com/drive/folders/…)");
@@ -193,9 +221,11 @@ async function finishCand(rows, idx) {
   const best = {}; rows.forEach(r => { const k = normName(r.name) + "#" + r.n; if (!r.prefix && (!best[k] || r.ver > best[k].ver || (r.ver === best[k].ver && r.mtime > best[k].mtime))) best[k] = r; });
   const seenId = new Set(); const names = [...new Set(rows.map(r => r.name))]; const bl = {};
   for (const n of names.slice(0, 6)) bl[n] = await blFindKeys(n);
+  const td = {}; if (navigator.onLine) for (const n of names.slice(0, 6)) td[n] = await titlesFor(n);
   cand = rows.filter(r => !seenId.has(r.driveFileId) && seenId.add(r.driveFileId)).map(r => {
     const k = normName(r.name) + "#" + r.n; const tx = r.n ? findTx(idx, r) : null; const done = episodes.some(e => e.driveFileId === r.driveFileId);
-    return { ...r, tx, title: tx ? tx.title : "", backlogKey: r.n ? pickBl(bl[r.name] || [], r) : "", done, on: !done && best[k] === r };
+    const t2 = !tx && r.n && td[r.name] ? td[r.name][r.n] : null;
+    return { ...r, tx, title: tx ? tx.title : t2 ? (t2.star || t2.first) : "", titleProv: !tx && !!t2 && !t2.star && !!t2.first, backlogKey: r.n ? pickBl(bl[r.name] || [], r) : "", done, on: !done && best[k] === r };
   }).sort((a, b) => a.series.localeCompare(b.series, "ja") || a.n - b.n || b.ver - a.ver);
 }
 async function importCand(onProg) {
@@ -204,7 +234,7 @@ async function importCand(onProg) {
     onProg(`${++i}/${list.length} 本目を登録中…`);
     const fileId = c.file ? "local-" + Date.now().toString(36) + Math.random().toString(36).slice(2, 7) : c.driveFileId;
     if (c.file) await idbPut(fileId, c.file);
-    const r = await addDoc(collection(db, "episodes"), { series: c.series, no: c.no, title: c.title || "", driveFileId: fileId, driveUrl: c.file ? "" : `https://drive.google.com/file/d/${c.driveFileId}/view`, localOnly: !!c.file, backlogKey: c.backlogKey || "", ver: c.ver || 0, srcName: c.fileName, createdAt: Date.now() + i, createdBy: me.email, chunks: 0 });
+    const r = await addDoc(collection(db, "episodes"), { series: c.series, no: c.no, title: c.title || "", driveFileId: fileId, driveUrl: c.file ? "" : `https://drive.google.com/file/d/${c.driveFileId}/view`, localOnly: !!c.file, backlogKey: c.backlogKey || "", ver: c.ver || 0, titleProv: !!c.titleProv, srcName: c.fileName, createdAt: Date.now() + i, createdBy: me.email, chunks: 0 });
     if (c.tx) { try { const t = await (await gdrive(`files/${c.tx.id}?alt=media&supportsAllDrives=true`)).text(); await saveTranscript(r.id, parseTranscript(t, "x.tsv")); } catch (e) {} }
     c.done = true; c.on = false;
   }
@@ -213,7 +243,7 @@ async function importCand(onProg) {
 function candTable() {
   if (!cand.length) return "";
   const mb = n => n ? Math.round(n / 1048576) + "MB" : "";
-  return `<div class="cands">${cand.map((c, i) => `<label class="cand${c.done ? " done" : ""}"><input type="checkbox" data-ci="${i}" ${c.on ? "checked" : ""} ${c.done ? "disabled" : ""}><span class="cm"><span class="ct"><b>${esc(c.series)} ${esc(c.no)}</b> ${esc(c.title)}</span><span class="flags">${c.done ? '<span class="tag">登録済み</span>' : ""}${c.ver ? `<span class="tag">第${c.ver}版</span>` : ""}${c.prefix ? `<span class="tag warn">${esc(c.prefix)}</span>` : ""}${c.tx ? '<span class="tag ok">文字起こしあり</span>' : '<span class="tag">文字起こしなし</span>'}${c.backlogKey ? `<span class="tag">${esc(c.backlogKey.replace(/^.*-/, "Backlog #"))}</span>` : ""}</span><span class="meta">${esc(c.fileName)} ${mb(c.size)}</span></span></label>`).join("")}</div>
+  return `<div class="cands">${cand.map((c, i) => `<label class="cand${c.done ? " done" : ""}"><input type="checkbox" data-ci="${i}" ${c.on ? "checked" : ""} ${c.done ? "disabled" : ""}><span class="cm"><span class="ct"><b>${esc(c.series)} ${esc(c.no)}</b> ${esc(c.title)}</span><span class="flags">${c.done ? '<span class="tag">登録済み</span>' : ""}${c.ver ? `<span class="tag">第${c.ver}版</span>` : ""}${c.titleProv ? '<span class="tag org">題名は案</span>' : ""}${c.prefix ? `<span class="tag warn">${esc(c.prefix)}</span>` : ""}${c.tx ? '<span class="tag ok">文字起こしあり</span>' : '<span class="tag">文字起こしなし</span>'}${c.backlogKey ? `<span class="tag">${esc(c.backlogKey.replace(/^.*-/, "Backlog #"))}</span>` : ""}</span><span class="meta">${esc(c.fileName)} ${mb(c.size)}</span></span></label>`).join("")}</div>
   <div class="row" style="margin-top:12px"><button type="button" class="pri" id="candGo">選んだ ${cand.filter(c => c.on).length} 本を登録</button><span class="meta" id="candMsg">${esc(candMsg)}</span></div>`;
 }
 function renderNew() {
@@ -221,7 +251,7 @@ function renderNew() {
   const last = episodes[0] || {}; let lastFolder = ""; try { lastFolder = localStorage.getItem("onsei-last-folder") || ""; } catch (e) {}
   $("#app").innerHTML = `<div class="ephead"><a class="back" href="#" aria-label="一覧へ戻る">‹</a><div class="eptitle"><h1>エピソードを追加</h1></div></div>
    <div class="card" style="margin-top:12px"><b>フォルダからまとめて取り込む</b>
-    <p class="sub">音源が入ったドライブのフォルダのリンクを貼ると、中の音声ファイルを全部見つけて、シリーズ・回・版をファイル名から自動で入れる。放送済みの回は、題名と文字起こしも自動で付く。</p>
+    <p class="sub">音源が入ったドライブのフォルダのリンクを貼ると、中の音声ファイルを全部見つけて、シリーズ・回・版をファイル名から自動で入れる。放送済みの回は、題名と文字起こしも自動で付く。放送前の回の題名は、政光さんの「タイトル＆概要欄」から取る。</p>
     <div class="row"><input id="bfLink" placeholder="https://drive.google.com/drive/folders/…" value="${esc(lastFolder)}" style="flex:1 1 240px"><button type="button" class="pri" id="bfGo">中を見る</button></div>
     <div class="row" style="margin-top:8px"><label class="btn sm" style="margin:0">この端末のファイルから選ぶ<input id="bfFiles" type="file" accept="audio/*,.mp3,.m4a,.wav,.aac" multiple hidden></label><span class="meta" id="bfMsg"></span></div>
     <div id="candBox">${candTable()}</div></div>
@@ -243,7 +273,7 @@ function renderNew() {
   $("#bfFiles").onchange = async e => { const fs = [...e.target.files]; if (!fs.length) return; msg("ファイル名を読んでいる…"); candMsg = ""; let idx = []; try { idx = navigator.onLine ? await loadTxIndex() : []; } catch (x) {} await finishCand(fs.map((f, i) => ({ ...parseAudioName(f.name), fileName: f.name, driveFileId: "pick-" + i, size: f.size, mtime: "", file: f })), idx); msg(`${cand.length}本選んだ。この端末にだけ保存される。`); box.innerHTML = candTable(); bind(); };
   // 1本ずつ: リンクやファイルから自動で入れる
   const fill = (name) => { const p = parseAudioName(name); if (p.series) $("#fSeries").value = p.series; if (p.no) $("#fNo").value = p.no; return p; };
-  $("#fDrive").onchange = async e => { const id = driveIdOf(e.target.value); if (!id) return; try { const j = await (await gdrive(`files/${id}?fields=name&supportsAllDrives=true`)).json(); const p = fill(j.name || ""); const idx = await loadTxIndex(); const tx = p.n ? findTx(idx, p) : null; if (tx && !$("#fTitle").value) $("#fTitle").value = tx.title; if (p.n && !$("#fBl").value) { const k = pickBl(await blFindKeys(p.name), p); if (k) $("#fBl").value = k; } } catch (x) { banner(x.message || String(x)); setTimeout(() => banner(""), 4000); } };
+  $("#fDrive").onchange = async e => { const id = driveIdOf(e.target.value); if (!id) return; try { const j = await (await gdrive(`files/${id}?fields=name&supportsAllDrives=true`)).json(); const p = fill(j.name || ""); const idx = await loadTxIndex(); const tx = p.n ? findTx(idx, p) : null; if (tx && !$("#fTitle").value) $("#fTitle").value = tx.title; if (!tx && p.n && !$("#fTitle").value) { const t2 = (await titlesFor(p.name))[p.n]; if (t2) $("#fTitle").value = t2.star || t2.first; } if (p.n && !$("#fBl").value) { const k = pickBl(await blFindKeys(p.name), p); if (k) $("#fBl").value = k; } } catch (x) { banner(x.message || String(x)); setTimeout(() => banner(""), 4000); } };
   $("#fFile").onchange = e => { const f = e.target.files[0]; if (f) fill(f.name); };
   $("#nf").onsubmit = async ev => {
     ev.preventDefault();
