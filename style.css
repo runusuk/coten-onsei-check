@@ -297,3 +297,37 @@ button.danger:active{background:var(--red);opacity:.75}
 /* AIが裏で字幕を直している間のお知らせ */
 .ainote{position:sticky;top:calc(var(--top-h) + env(safe-area-inset-top));z-index:6;background:var(--acc);color:var(--acc-ink);font-size:13px;font-weight:700;padding:6px 16px;text-align:center}
 .ainote[hidden]{display:none}
+
+/* 止めてコメント */
+.pb.cmt{position:absolute;left:0;top:6px;width:auto;min-width:66px;height:48px;border-radius:14px;flex-direction:column;gap:3px;padding:0 10px;font-size:13px}
+.pb.cmt .spl{font-size:10px;font-weight:500;color:var(--mute)}
+.pb.cmt b{color:var(--acc)}
+.cmtpanel{position:fixed;left:8px;right:8px;top:calc(var(--top-h) + env(safe-area-inset-top) + 8px);max-width:720px;margin:0 auto;background:var(--bg);border-radius:20px;padding:12px 14px 14px;z-index:13;box-shadow:0 12px 40px rgba(0,0,0,.32),0 0 0 1px var(--line)}
+.cmtpanel[hidden]{display:none}
+.cmthead{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.cmthead b{font-size:18px;font-variant-numeric:tabular-nums}
+.cmtq{display:flex;gap:6px;margin:2px 0 8px}
+.cmtq button{flex:1}
+.cmtq button[hidden]{display:none}
+.cmtpanel .selq{max-height:4.8em;font-weight:700;margin-bottom:8px}
+.cmtpanel textarea{min-height:76px}
+.cmtfoot{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-top:10px}
+.cmtfoot .pri{min-width:110px}
+/* 字幕の上のコメント */
+.seg .xw{flex:1;display:flex;flex-direction:column;gap:3px}
+.seg .x{flex:none}
+.cnote{display:flex;gap:6px;align-items:flex-start;font-size:13px;font-weight:500;line-height:1.5;user-select:none;-webkit-user-select:none;color:var(--mute)}
+.cnote .tag{flex:none;margin-top:1px}
+.seg.hasc{box-shadow:inset 3px 0 0 var(--acc)}
+.seg.has.hasc{box-shadow:inset 3px 0 0 var(--red)}
+.seg mark.c{background:color-mix(in srgb,var(--acc) 22%,transparent);text-decoration:none}
+.tx .cnote{color:rgb(255 255 255/.88)}
+.tx .tag.cm{color:#15171c}
+.tx .seg.hasc{box-shadow:inset 3px 0 0 #fff}
+.tx .seg.has.hasc{box-shadow:inset 3px 0 0 #ff9c94}
+.tx .seg mark.c{background:rgb(255 255 255/.2);color:#fff;text-decoration:none}
+html[data-plain] .tx .cnote{color:var(--mute)}
+html[data-plain] .tx .seg.hasc{box-shadow:inset 3px 0 0 var(--ink)}
+html[data-plain] .tx .seg.has.hasc{box-shadow:inset 3px 0 0 var(--red)}
+html[data-plain] .tx .seg mark.c{background:var(--soft2);color:inherit;text-decoration:none}
+@media(min-width:760px){.pb.cmt{position:static;order:9;margin-left:12px}}

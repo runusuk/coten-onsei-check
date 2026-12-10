@@ -523,7 +523,7 @@ function renderNew() {
 }
 
 /* ---------- エピソード画面 ---------- */
-function closeEpisode() { if (unsubItems) { unsubItems(); unsubItems = null; } $("#selPanel").hidden = true; }
+function closeEpisode() { if (unsubItems) { unsubItems(); unsubItems = null; } $("#selPanel").hidden = true; if (cmt) closeComment(); }
 async function openEpisode(id) {
   if (ep && ep.id === id && view.name === "ep") return;
   closeEpisode(); view = { name: "ep" }; tab = "tx"; aiOpen = false; aiState = { busy: false, msg: "", changes: null, skipped: 0 };
@@ -644,16 +644,15 @@ if ("mediaSession" in navigator) {
   ms.setActionHandler("seekforward", d => audio.currentTime += d.seekOffset || 5);
   try { ms.setActionHandler("seekto", d => audio.currentTime = d.seekTime); } catch (x) {}
 }
-document.addEventListener("keydown", e => { if (view.name !== "ep" || /INPUT|TEXTAREA|SELECT/.test(e.target.tagName)) return; if (e.code === "Space") { e.preventDefault(); pPlay.click(); } else if (e.key === "ArrowLeft") $("#pBack").click(); else if (e.key === "ArrowRight") $("#pFwd").click(); });
+document.addEventListener("keydown", e => { if (view.name !== "ep" || /INPUT|TEXTAREA|SELECT/.test(e.target.tagName)) return; if (e.code === "Space") { e.preventDefault(); pPlay.click(); } else if (e.key === "ArrowLeft") $("#pBack").click(); else if (e.key === "ArrowRight") $("#pFwd").click(); else if ((e.key === "c" || e.key === "C") && !e.metaKey && !e.ctrlKey) { e.preventDefault(); openComment(); } });
 const seek = t => { audio.currentTime = Math.max(0, t); };
 
 /* 音のマーク(文字にならない音) */
 document.querySelectorAll("[data-mark]").forEach(b => b.onclick = async () => {
   if (view.name !== "ep") return;
   const t = audio.currentTime, kind = b.dataset.mark;
-  const note = kind === "メモ" ? prompt2("メモ") : "";
-  const label = { "鼻・吸気音": "鼻・吸気音を削除", "ノイズ": "ノイズを削除", "間を詰める": "間を詰める", "音量": "音量を調整", "メモ": "" }[kind];
-  await addItem({ kind: "mine", type: kind, start: Math.max(0, t - 1), end: t + 1, quote: "", speaker: "", instruction: (fmt(t) + " " + label + (note ? " " + note : "")).trim() });
+  const label = { "鼻・吸気音": "鼻・吸気音を削除", "ノイズ": "ノイズを削除", "間を詰める": "間を詰める", "音量": "音量を調整" }[kind] || kind;
+  await addItem({ kind: "mine", type: kind, start: Math.max(0, t - 1), end: t + 1, quote: "", speaker: "", instruction: (fmt(t) + " " + label).trim() });
   b.classList.add("on"); setTimeout(() => b.classList.remove("on"), 400);
 });
 /* 聞きながら範囲を決める: 「ここから」「ここまで」 */
@@ -671,6 +670,56 @@ $("#rTo").onclick = () => {
   $("#selPanel").hidden = false; audio.pause();
   rangeFrom = null; $("#rFrom").classList.remove("on"); $("#rFrom").textContent = "ここから";
 };
+/* コメント: 再生を止めて、その時刻の発言に書く */
+let cmt = null; // { t: 止めた時刻, i: 対象の行, fixed: 文字を選んで開いたときの範囲, wasPlaying }
+function segAt(t) { let k = -1; for (let i = 0; i < segs.length; i++) { if (segs[i].s <= t + 0.05) k = i; else break; } return k; }
+const shortQ = q => { q = String(q || ""); return q.length > 44 ? q.slice(0, 20) + "〜" + q.slice(-20) : q; };
+function openComment(fixed) {
+  if (view.name !== "ep" || !ep) return;
+  const wasPlaying = !audio.paused; audio.pause();
+  const t = audio.currentTime || 0;
+  if (fixed) cmt = { t, fixed, i: -1, wasPlaying };
+  else {
+    let i = segs.length ? segAt(t) : -1;
+    // 止めるのは、聞いてから少し遅れる。行が変わって1.5秒以内なら、言いたいのは1つ前の発言のことが多い
+    if (i > 0 && t - segs[i].s < 1.5) i--;
+    cmt = { t, i, wasPlaying };
+  }
+  $("#selPanel").hidden = true; $("#cmtText").value = ""; $("#cmtPanel").hidden = false; drawComment(true);
+  $("#cmtText").focus();
+}
+function drawComment(scroll) {
+  const c = cmt; if (!c) return;
+  document.querySelector(".seg.sel")?.classList.remove("sel");
+  const nav = !c.fixed && c.i >= 0; $("#cmtPrev").hidden = $("#cmtNext").hidden = !nav;
+  if (c.fixed) { $("#cmtTime").textContent = `${fmt(c.fixed.start)}〜${fmt(c.fixed.end)}`; $("#cmtQ").textContent = `「${c.fixed.quote}」`; }
+  else if (c.i >= 0) {
+    const s = segs[c.i]; $("#cmtTime").textContent = fmt(s.s); $("#cmtQ").textContent = `「${s.t}」`;
+    $("#cmtPrev").disabled = c.i <= 0; $("#cmtNext").disabled = c.i >= segs.length - 1;
+    const row = document.querySelector(`.seg[data-i="${c.i}"]`); if (row) { row.classList.add("sel"); if (scroll) row.scrollIntoView({ block: "center" }); }
+  } else { $("#cmtTime").textContent = fmt(c.t); $("#cmtQ").textContent = "(字幕がないので、この時刻に付ける)"; }
+}
+function closeComment() { cmt = null; $("#cmtPanel").hidden = true; $("#cmtText").blur(); document.querySelector(".seg.sel")?.classList.remove("sel"); }
+async function saveComment() {
+  const c = cmt, text = $("#cmtText").value.trim(); if (!c) return; if (!text) { $("#cmtText").focus(); return; }
+  let d;
+  if (c.fixed) { const f = c.fixed; d = { start: f.start, end: f.end, quote: f.quote, speaker: f.speaker || "", instruction: `${fmt(f.start)}${f.end - f.start > 3 ? "-" + fmt(f.end) : ""} ${f.speaker ? f.speaker : ""}「${f.quote}」 ${text}` }; }
+  else if (c.i >= 0) { const s = segs[c.i]; d = { start: s.s, end: s.e, quote: s.t.slice(0, 200), speaker: "", instruction: `${fmt(s.s)} 「${shortQ(s.t)}」 ${text}`, at: c.t }; }
+  else d = { start: Math.max(0, c.t - 1), end: c.t + 1, quote: "", speaker: "", instruction: `${fmt(c.t)} ${text}`, at: c.t };
+  const resume = $("#cmtResume").checked; try { localStorage.setItem("onsei-cmt-resume", resume ? "1" : "0"); } catch (x) {}
+  closeComment();
+  // 再生の再開は、ボタンを押した流れの中でやる(iPhoneは、あとからだと再生を始められないことがある)
+  if (resume) { if (!c.fixed) seek(Math.max(0, c.t - 2)); if (!c.fixed || c.wasPlaying) audio.play().catch(() => {}); }
+  try { await addItem({ kind: "mine", type: "コメント", note: text, ...d }); }
+  catch (x) { banner("コメントを保存できなかった: " + (x.message || x)); setTimeout(() => banner(""), 5000); }
+}
+$("#cmtBtn").onclick = () => openComment();
+$("#cmtX").onclick = closeComment;
+$("#cmtSave").onclick = saveComment;
+$("#cmtPrev").onclick = () => { if (cmt && cmt.i > 0) { cmt.i--; drawComment(true); } };
+$("#cmtNext").onclick = () => { if (cmt && cmt.i < segs.length - 1) { cmt.i++; drawComment(true); } };
+$("#cmtText").addEventListener("keydown", e => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); saveComment(); } else if (e.key === "Escape") closeComment(); });
+try { if (localStorage.getItem("onsei-cmt-resume") === "0") $("#cmtResume").checked = false; } catch (x) {}
 function prompt2(label) { try { return window.prompt(label) || ""; } catch (e) { return ""; } }
 async function addItem(d) { const epId = ep.id; const r = await addDoc(collection(db, "episodes", epId, "items"), { ...d, by: me.email, createdAt: Date.now() }); toast("指示に追加: " + String(d.instruction || d.type || "").split("\n")[0].slice(0, 40), () => deleteDoc(doc(db, "episodes", epId, "items", r.id))); return r; }
 
@@ -685,7 +734,7 @@ function renderTx() {
   }
   const fbAt = items.filter(x => x.kind !== "mine");
   b.innerHTML = (aiOpen ? aiPanel() : "") + `<div class="txbar"><span class="meta">${COARSE ? "行を押すと指示を作れる(長押しで一部だけ選べる)。時刻を押すとそこから再生。" : "文字を選ぶと、カット・差し替えの指示を作れる。時刻を押すとそこから再生。"}</span><span class="txtools">${aiOpen ? "" : `<button type="button" class="sm" id="aiOpenBtn">${ep.txFixed ? "AIで直し済み ✓" : "AIで字幕を直す"}</button>`}<label class="follow"><input type="checkbox" id="follow" ${followOn ? "checked" : ""}> 再生に合わせて動かす</label></span></div>
-  <div class="tx" id="tx">${segs.map((s, i) => { const ms = marksFor(i); let x = esc(s.t); ms.forEach(m => { const q = esc(m.quote); if (q && x.includes(q)) x = x.replace(q, `<mark>${q}</mark>`); }); const fs = fbAt.filter(f => (f.start || 0) >= s.s && (f.start || 0) < (segs[i + 1] ? segs[i + 1].s : Infinity)); const bd = [...new Set(fs.map(f => f.kind))].map(k => `<span class="tag who-${k}">${WHO[k] || "他"}</span>`).join(""); return `<div class="seg${ms.length ? " has" : ""}" data-i="${i}"><span class="t" data-seek="${s.s}">${fmt(s.s)}</span><span class="x">${x}</span>${bd ? `<span class="fbb" data-gofb title="指摘を見る">${bd}</span>` : ""}</div>`; }).join("")}</div>`;
+  <div class="tx" id="tx">${segs.map((s, i) => { const ms = marksFor(i); let x = esc(s.t); ms.forEach(m => { const q = esc(m.quote); if (q && x.includes(q)) x = x.replace(q, `<mark${m.type === "コメント" ? ' class="c"' : ""}>${q}</mark>`); }); const nx = segs[i + 1] ? segs[i + 1].s : Infinity; const cn = items.filter(c => c.kind === "mine" && c.type === "コメント" && (c.start || 0) >= s.s - 0.01 && (c.start || 0) < nx).map(c => `<span class="cnote"><span class="tag cm">コメント</span><span>${esc(c.note || c.instruction || "")}</span></span>`).join(""); const fs = fbAt.filter(f => (f.start || 0) >= s.s && (f.start || 0) < (segs[i + 1] ? segs[i + 1].s : Infinity)); const bd = [...new Set(fs.map(f => f.kind))].map(k => `<span class="tag who-${k}">${WHO[k] || "他"}</span>`).join(""); return `<div class="seg${ms.some(m => m.type !== "コメント") ? " has" : ""}${cn ? " hasc" : ""}" data-i="${i}"><span class="t" data-seek="${s.s}">${fmt(s.s)}</span><span class="xw"><span class="x">${x}</span>${cn}</span>${bd ? `<span class="fbb" data-gofb title="指摘を見る">${bd}</span>` : ""}</div>`; }).join("")}</div>`;
   b.querySelectorAll("[data-gofb]").forEach(el => el.onclick = () => { tab = "fb"; renderEp(); });
   b.querySelectorAll("[data-seek]").forEach(el => el.onclick = () => { seek(+el.dataset.seek); audio.play().catch(() => {}); });
   $("#follow").onchange = e => { followOn = e.target.checked; };
@@ -694,11 +743,12 @@ function renderTx() {
   // iPhoneなど指で使う端末: 行を押すと、その行全体を対象にする
   if (COARSE) b.querySelectorAll(".seg .x").forEach(el => el.onclick = () => {
     if (document.getSelection()?.toString()) return;
-    const i = +el.parentElement.dataset.i, sg = segs[i]; if (!sg) return;
-    document.querySelector(".seg.sel")?.classList.remove("sel"); el.parentElement.classList.add("sel");
+    const row = el.closest(".seg"), i = +row.dataset.i, sg = segs[i]; if (!sg || cmt) return;
+    document.querySelector(".seg.sel")?.classList.remove("sel"); row.classList.add("sel");
     selInfo = { start: sg.s, end: sg.e, quote: sg.t.slice(0, 200), i1: i, i2: i };
     $("#selQ").innerHTML = `<b>${fmt(sg.s)}〜${fmt(sg.e)}</b> 「${esc(selInfo.quote)}」`; $("#selPanel").hidden = false;
   });
+  if (cmt && cmt.i >= 0) document.querySelector(`.seg[data-i="${cmt.i}"]`)?.classList.add("sel");
   curSeg = -1;
 }
 const COARSE = matchMedia("(pointer: coarse)").matches;
@@ -736,7 +786,7 @@ $("#selPanel").querySelectorAll("[data-act]").forEach(b => b.onclick = async () 
   else if (act === "途中カット") instruction = `${fmt(s.start)}-${fmt(s.end)} ${who}を全部カット` + (next ? `\n「${next.t.slice(0, 20)}」から始めてください` : "");
   else if (act === "言い直し") instruction = `${range} ${who}を削除して、直後の言い直しだけ使ってください`;
   else if (act === "差し替え") { const src = prompt2("差し替え元(例: 2話の2:13の「歴史」)。空なら後で書く"); instruction = `${range} ${who}を差し替え${src ? "\n差し替え元: " + src : ""}`; }
-  else { const n = prompt2("メモ"); instruction = `${range} ${who}${n ? " " + n : ""}`; }
+  else { p.hidden = true; document.getSelection()?.removeAllRanges(); selInfo = null; openComment({ start: s.start, end: s.end, quote: s.quote, speaker: spk }); return; }
   await addItem({ kind: "mine", type: act, start: s.start, end: s.end, quote: s.quote, speaker: spk, instruction });
   p.hidden = true; document.getSelection()?.removeAllRanges(); selInfo = null;
 });

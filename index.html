@@ -65,6 +65,7 @@
     <span id="pDur" class="ptime">0:00</span>
   </div>
   <div class="prow ctl">
+    <button id="cmtBtn" class="pb cmt" type="button" aria-label="止めて、この発言にコメントする"><span class="spl">止めて</span><b>コメント</b></button>
     <button id="pBack" class="pb" aria-label="5秒戻る">−5</button>
     <button id="pPlay" class="pb play" aria-label="再生">▶</button>
     <button id="pFwd" class="pb" aria-label="5秒進む">+5</button>
@@ -84,11 +85,18 @@
     <button data-mark="ノイズ">ノイズ</button>
     <button data-mark="間を詰める">間</button>
     <button data-mark="音量">音量</button>
-    <button data-mark="メモ">メモ</button>
   </div>
   <audio id="audio" preload="auto"></audio>
 </div>
 <div id="toast" class="toast" role="status" hidden></div>
+<!-- 止めてコメント。キーボードで隠れないよう、画面の上側に出す -->
+<div id="cmtPanel" class="cmtpanel" hidden>
+  <div class="cmthead"><span><b id="cmtTime"></b> <span class="meta">の発言にコメント</span></span><button type="button" class="ghost selx" id="cmtX" aria-label="閉じる">×</button></div>
+  <div class="cmtq"><button type="button" class="sm" id="cmtPrev">‹ 前の発言</button><button type="button" class="sm" id="cmtNext">次の発言 ›</button></div>
+  <div id="cmtQ" class="selq"></div>
+  <textarea id="cmtText" placeholder="コメントを書く" rows="3"></textarea>
+  <div class="cmtfoot"><label class="follow"><input type="checkbox" id="cmtResume" checked> 記録したら続きを再生</label><button type="button" class="pri" id="cmtSave">記録</button></div>
+</div>
 
 <!-- 選択したときの指示パネル -->
 <div id="selPanel" class="selpanel" hidden>
@@ -99,7 +107,7 @@
     <button data-act="途中カット">途中カット</button>
     <button data-act="言い直し">言い直しの前を削除</button>
     <button data-act="差し替え">差し替え</button>
-    <button data-act="メモ">メモ</button>
+    <button data-act="メモ">コメント</button>
   </div>
 </div>
 
