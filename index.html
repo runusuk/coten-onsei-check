@@ -43,6 +43,7 @@
   <p class="hint">字幕の聞き間違いを、表示するときに自動で言い換える。「古典ラジオ→COTEN RADIO」「株式会社古典→株式会社COTEN」「樋口・深井・ヤンヤンの名前」などは最初から入っている。ここに足した分は、全員の画面に効く。</p>
   <p class="lbl">AIで字幕を直すためのキー(Anthropic) <span id="aiKeyTag" class="tag"></span></p>
   <div id="aiKeySaved" class="keybox ok" hidden><span class="kb1">✓ 保存済み</span><span class="meta" id="aiKeyTail"></span><span class="kbbtn"><button type="button" class="sm" id="aiKeyChange">入れ替える</button><button type="button" class="sm ghost" id="aiKeyDel">消す</button></span></div>
+  <p id="aiKeyWarn" class="keywarn" hidden></p>
   <div id="aiKeyEmpty" class="keybox"><div class="row"><input id="aiKeyIn" type="password" autocomplete="off" placeholder="sk-ant-… を貼る" style="flex:1 1 200px"><button type="button" class="sm pri" id="aiKeySave">保存</button></div></div>
   <p class="hint">キーはこの端末の中にだけ保存される。使うと、字幕と台本がAnthropicのAI(Claude)に送られ、使った分だけ料金がかかる。</p>
   <p class="lbl">この端末に保存した音源</p>

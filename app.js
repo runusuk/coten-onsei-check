@@ -153,7 +153,7 @@ async function aiCall(key, ctx, lines) {
     const r = await fetch("https://api.anthropic.com/v1/messages", { method: "POST", headers: { "content-type": "application/json", "x-api-key": key, "anthropic-version": "2023-06-01", "anthropic-dangerous-direct-browser-access": "true" }, body: JSON.stringify(body) });
     if ((r.status === 429 || r.status === 529) && tries < 2) { await new Promise(z => setTimeout(z, 8000 * (tries + 1))); continue; }
     const j = await r.json().catch(() => ({}));
-    if (!r.ok) { const m = j?.error?.message || ""; throw new Error(r.status === 401 ? (/CORS/.test(m) ? "このキーの組織は、ブラウザからの利用が止められている" : "キーが正しくない(設定で入れ直して)") : r.status === 400 && /credit|billing/i.test(m) ? "Anthropicの残高が足りない" : `AIから返事がなかった(${r.status}) ${m.slice(0, 80)}`); }
+    if (!r.ok) { const m = j?.error?.message || ""; throw new Error(r.status === 401 ? (/CORS/.test(m) ? "このキーの組織は、ブラウザからの利用が止められている" : `キーが通らなかった。設定で、キーの形(はじめの文字と文字数)を確かめて。Anthropicからの返事: ${m.slice(0, 120) || "401"}`) : r.status === 403 ? `このキーでは使えない(権限がない)。Anthropicからの返事: ${m.slice(0, 120)}` : r.status === 404 ? `AIの種類(${AI_MODEL})が、このキーでは使えない。Anthropicからの返事: ${m.slice(0, 120)}` : r.status === 400 && /credit|billing/i.test(m) ? "Anthropicの残高が足りない" : `AIから返事がなかった(${r.status}) ${m.slice(0, 80)}`); }
     return (j.content || []).filter(c => c.type === "text").map(c => c.text).join("\n");
   }
 }
@@ -944,9 +944,11 @@ const aiKeyStat = () => {
   const k = aiKey(), saved = !!k && !aiKeyEdit;
   $("#aiKeyTag").textContent = k ? "保存済み" : "未保存"; $("#aiKeyTag").className = "tag " + (k ? "ok" : "warn");
   $("#aiKeySaved").hidden = !saved; $("#aiKeyEmpty").hidden = saved;
-  $("#aiKeyTail").textContent = k ? "末尾 …" + k.slice(-4) : "";
+  const kind = !k ? "" : /^sk-ant-api/.test(k) ? "" : /^sk-ant-oat/.test(k) ? "これはClaude Code用のキー(sk-ant-oat…)で、ここでは使えない。Claude Consoleで作るAPIキー(sk-ant-api…)が要る" : /^sk-ant-admin/.test(k) ? "これは管理用のキー(sk-ant-admin…)で、ここでは使えない。ふつうのAPIキー(sk-ant-api…)が要る" : /^sk-ant-/.test(k) ? "" : "Anthropicのキーは sk-ant- で始まる。入っているものは形が違う";
+  $("#aiKeyTail").textContent = k ? `はじめ ${k.slice(0, 12)}… / 末尾 …${k.slice(-4)} / ${k.length}文字` : "";
+  $("#aiKeyWarn").textContent = kind; $("#aiKeyWarn").hidden = !kind;
 };
-$("#aiKeySave").onclick = () => { const v = $("#aiKeyIn").value.trim(); if (!v) { $("#aiKeyIn").focus(); return; } try { localStorage.setItem(AI_KEY, v); } catch (e) {} $("#aiKeyIn").value = ""; aiKeyEdit = false; aiKeyStat(); if (view.name === "ep") renderEp(); };
+$("#aiKeySave").onclick = () => { let v = $("#aiKeyIn").value; const m = v.match(/sk-ant-[A-Za-z0-9_\-]+/); v = m ? m[0] : v.replace(/[\s\u200B-\u200D\uFEFF`"'「」]/g, ""); if (!v) { $("#aiKeyIn").focus(); return; } try { localStorage.setItem(AI_KEY, v); } catch (e) {} $("#aiKeyIn").value = ""; aiKeyEdit = false; aiKeyStat(); if (view.name === "ep") renderEp(); };
 $("#aiKeyChange").onclick = () => { aiKeyEdit = true; aiKeyStat(); $("#aiKeyIn").focus(); };
 $("#aiKeyDel").onclick = () => { try { localStorage.removeItem(AI_KEY); } catch (e) {} aiKeyEdit = false; aiKeyStat(); if (view.name === "ep") renderEp(); };
 $("#dictSave").onclick = async () => {

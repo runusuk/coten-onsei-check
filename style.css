@@ -290,3 +290,6 @@ button.danger:active{background:var(--red);opacity:.75}
 .keybox[hidden]{display:none}
 .keybox .kb1{font-weight:800;color:var(--ok);font-size:16px}
 .keybox .kbbtn{margin-left:auto;display:flex;gap:6px}
+.keywarn{color:var(--red);font-weight:700;font-size:14px;margin:6px 0}
+.keywarn[hidden]{display:none}
+.keybox .meta{word-break:break-all}
