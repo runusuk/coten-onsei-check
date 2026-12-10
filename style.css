@@ -283,3 +283,10 @@ button.danger:active{background:var(--red);opacity:.75}
 .diff .df{color:var(--mute);text-decoration:line-through;text-decoration-color:var(--red)}
 .diff .dt{font-weight:700}
 @media(max-width:600px){.txbar{flex-direction:column;gap:6px}.txtools{justify-content:space-between;width:100%}}
+
+/* キーの保存状態 */
+.keybox{margin:6px 0}
+.keybox.ok{display:flex;gap:10px;align-items:center;flex-wrap:wrap;background:color-mix(in srgb,var(--ok) 14%,transparent);border-radius:12px;padding:10px 12px}
+.keybox[hidden]{display:none}
+.keybox .kb1{font-weight:800;color:var(--ok);font-size:16px}
+.keybox .kbbtn{margin-left:auto;display:flex;gap:6px}

@@ -938,10 +938,17 @@ async function renderSaved() {
   el.innerHTML = all.length ? all.map(x => { const e = episodes.find(y => y.driveFileId === x.k); return `<div class="srow"><span>${e ? esc(`${e.series || ""} ${e.no || ""}`.trim()) : "(一覧にないエピソード)"} <span class="meta">${mb(x.size)}</span></span><button type="button" class="sm ghost" data-rm="${esc(x.k)}">端末から消す</button></div>`; }).join("") + `<div class="meta">合計 ${mb(all.reduce((a, x) => a + x.size, 0))}</div>` : '<span class="meta">まだ保存された音源はない。</span>';
   el.querySelectorAll("[data-rm]").forEach(b => b.onclick = async () => { await idbDel(b.dataset.rm); if (ep && ep.driveFileId === b.dataset.rm) { offlineHas = false; setAStat("音源: 端末から消した(いまは再生できる。次に開くとまた保存される)"); } await renderSaved(); if (view.name === "home") renderHome(); });
 }
-$("#setBtn").onclick = () => { applyTheme(curTheme()); renderSaved(); $("#dictText").value = userDictText; $("#dictMsg").textContent = ""; aiKeyStat(); $("#setDlg").showModal(); };
-const aiKeyStat = () => { $("#aiKeyMsg").textContent = aiKey() ? "この端末に保存してある" : "まだ入っていない"; };
-$("#aiKeySave").onclick = () => { const v = $("#aiKeyIn").value.trim(); if (!v) return; try { localStorage.setItem(AI_KEY, v); } catch (e) {} $("#aiKeyIn").value = ""; aiKeyStat(); if (view.name === "ep") renderEp(); };
-$("#aiKeyDel").onclick = () => { try { localStorage.removeItem(AI_KEY); } catch (e) {} aiKeyStat(); if (view.name === "ep") renderEp(); };
+$("#setBtn").onclick = () => { applyTheme(curTheme()); renderSaved(); $("#dictText").value = userDictText; $("#dictMsg").textContent = ""; aiKeyEdit = false; aiKeyStat(); $("#setDlg").showModal(); };
+let aiKeyEdit = false;
+const aiKeyStat = () => {
+  const k = aiKey(), saved = !!k && !aiKeyEdit;
+  $("#aiKeyTag").textContent = k ? "保存済み" : "未保存"; $("#aiKeyTag").className = "tag " + (k ? "ok" : "warn");
+  $("#aiKeySaved").hidden = !saved; $("#aiKeyEmpty").hidden = saved;
+  $("#aiKeyTail").textContent = k ? "末尾 …" + k.slice(-4) : "";
+};
+$("#aiKeySave").onclick = () => { const v = $("#aiKeyIn").value.trim(); if (!v) { $("#aiKeyIn").focus(); return; } try { localStorage.setItem(AI_KEY, v); } catch (e) {} $("#aiKeyIn").value = ""; aiKeyEdit = false; aiKeyStat(); if (view.name === "ep") renderEp(); };
+$("#aiKeyChange").onclick = () => { aiKeyEdit = true; aiKeyStat(); $("#aiKeyIn").focus(); };
+$("#aiKeyDel").onclick = () => { try { localStorage.removeItem(AI_KEY); } catch (e) {} aiKeyEdit = false; aiKeyStat(); if (view.name === "ep") renderEp(); };
 $("#dictSave").onclick = async () => {
   const text = $("#dictText").value; $("#dictMsg").textContent = "保存中…";
   try { const b = writeBatch(db); b.set(doc(db, "config", "txdict"), { rules: text, by: me?.email || "", at: Date.now() }); await b.commit(); setUserDict(text); $("#dictMsg").textContent = "保存した。開いている字幕に反映した。"; if (view.name === "ep" && ep) { segs = await loadTranscript(ep.id); renderEp(); } }
