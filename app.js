@@ -1,4 +1,4 @@
-// COTEN 音声チェック — 龍之介の最終チェック用アプリ
+// オベロス(COTEN 音声チェック) — 龍之介の最終チェック用アプリ
 // 構成: Firebase(ログイン・Firestore) + Googleドライブ(音源) + 端末内保存(IndexedDB) + Service Worker(オフライン)
 import { initializeApp } from "https://www.gstatic.com/firebasejs/11.0.2/firebase-app.js";
 import { getAuth, GoogleAuthProvider, signInWithPopup, onAuthStateChanged, signOut } from "https://www.gstatic.com/firebasejs/11.0.2/firebase-auth.js";
@@ -105,7 +105,7 @@ onAuthStateChanged(auth, u => {
 });
 function renderLogin() {
   $("#player").hidden = true;
-  $("#app").innerHTML = `<h1>COTEN 音声チェック</h1><p class="sub">音源を聞きながら、文字起こしの上で直す箇所を選んで指示を作るアプリ。COTENのGoogleアカウントでログインする。</p><button class="pri" id="login">Googleでログイン</button>`;
+  $("#app").innerHTML = `<h1>オベロス</h1><p class="sub">COTEN RADIOの音声チェック用アプリ。音源を聞きながら、文字起こしの上で直す箇所を選んで指示を作るアプリ。COTENのGoogleアカウントでログインする。</p><button class="pri" id="login">Googleでログイン</button>`;
   $("#login").onclick = async () => { try { await connectDrive(); } catch (e) { banner("ログインできなかった(" + (e.code || e.message) + ")"); } };
 }
 function startData() {
@@ -383,7 +383,7 @@ async function loadAudio() {
 function useBlob(b, e) {
   if (audioUrl) URL.revokeObjectURL(audioUrl);
   audioUrl = URL.createObjectURL(b); audioFor = e.driveFileId; audio.src = audioUrl; audio.playbackRate = +$("#pRate").value; audio.preservesPitch = true;
-  if ("mediaSession" in navigator) navigator.mediaSession.metadata = new MediaMetadata({ title: `${e.no || ""} ${e.title || ""}`.trim() || "音声チェック", artist: e.series || "COTEN RADIO", album: "音声チェック" });
+  if ("mediaSession" in navigator) navigator.mediaSession.metadata = new MediaMetadata({ title: `${e.no || ""} ${e.title || ""}`.trim() || "オベロス", artist: e.series || "COTEN RADIO", album: "オベロス" });
 }
 function setAStat(t) { audioStat = t; const s = $("#aStat"); if (s) s.textContent = t; }
 let audioStat = "";

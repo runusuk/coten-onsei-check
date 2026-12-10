@@ -1,4 +1,6 @@
-# COTEN 音声チェック
+# オベロス(COTEN 音声チェック)
+
+名前の由来: 古代アレクサンドリアの校訂者が、写本の「削るべき行」に付けた印(オベロス)。
 
 COTEN RADIOの音源を聞きながら、文字起こしの上で直す箇所を選んで編集指示を作るWebアプリ。
 ログインはCOTENのGoogleアカウント(@coten.co.jp)のみ。データはFirebase(coten-onsei-check)に保存される。
