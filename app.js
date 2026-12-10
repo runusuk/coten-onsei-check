@@ -716,7 +716,7 @@ function syncCounts() { // 一覧に状態を出すために、指示の数な�
 }
 function epHeader() {
   const e = episodes.find(x => x.id === ep.id) || ep; ep = e; revSegs = revSegs && revFor === ep.id ? revSegs : null; revFor = ep.id;
-  const TABS = [["tx", "文字起こし", "文字"], ["fb", "橋本・AIの指摘", "指摘"], ["mine", "自分の指示", "指示"], ["bulk", "まとめて削除", "一括"], ["rev", "修正版チェック", "修正版"], ["out", "書き出し", "投稿"]];
+  const TABS = [["tx", "文字起こし", "文字"], ["fb", "橋本・AIの指摘", "指摘"], ["mine", "自分の指示", "指示"], ["bulk", "まとめて削除", "一括"], ["rev", "修正版チェック", "修正版"], ["out", "Backlogに投稿", "投稿"]];
   const cnt = k => k === "fb" ? fbThreads().filter(t => !t.head.decision).length : k === "mine" ? items.filter(i => i.kind === "mine").length : 0;
   const nx = nextEpOf(e);
   return `<div class="ephead"><a class="back" href="#" aria-label="一覧へ戻る">‹</a><div class="eptitle"><h1>${esc(e.no || "")} ${esc(e.title || "")}</h1><div class="meta">${esc(e.series || "")}${e.ver ? `　第${e.ver}版` : ""}${e.backlogKey ? `　<a target="_blank" rel="noopener" href="https://coten.backlog.com/view/${esc(e.backlogKey)}">Backlog</a>` : ""}</div></div>${nx ? `<a class="nextep" href="#ep-${esc(nx.id)}">次の回 ›</a>` : ""}</div>
@@ -1339,20 +1339,24 @@ async function blPost(issueKey, text) {
 }
 function renderOut() {
   const b = $("#tabBody"); const o = buildOut(); const has = !!blKey();
-  b.innerHTML = `<p class="meta">FUBIが読んでいる書式でまとめた。下が、Backlogに投稿されるコメントそのもの。${o.pending ? `<b style="color:var(--red)">未判断の指摘が${o.pending}件残っている。</b>` : ""}</p>
-  <pre class="out" id="outPre">${esc(o.text || "(まだ何もない)")}</pre>
-  <div class="grid2"><label>Backlogの課題キー<input id="blIssue" value="${esc(ep.backlogKey || "")}" placeholder="CR_EDITING_UPLOADING-910"></label>
-  <label>BacklogのAPIキー <span class="hint">この端末にだけ保存。${has ? "保存済み" : "未設定"}</span><input id="blK" type="password" autocomplete="off" placeholder="${has ? "変えるときだけ入力" : "Backlogの個人設定 → API で発行"}"></label></div>
+  b.innerHTML = `<div class="card"><b>ここは、FUBIに修正を頼む最後の画面。</b>
+  <p class="sub">この回で入れた指示と、橋本さん・AIの指摘への判断を、FUBIが読む書式で1つの文面にまとめてある。「Backlogに投稿」を押すと、下の枠の文面がそのまま、この回のBacklogの課題にコメントとして付く。FUBIはそれを見て直す。</p></div>
+  ${o.pending ? `<p class="meta"><b style="color:var(--red)">まだ判断していない指摘が${o.pending}件ある。</b>判断していない指摘は、文面に入らない。</p>` : ""}
+  <p class="lbl">FUBIに送る文面</p>
+  <pre class="out" id="outPre">${esc(o.text || "(まだ何もない。指示を入れるか、指摘に採用・不採用を付けると、ここに出る)")}</pre>
+  <label>送り先(Backlogの課題キー) <span class="hint">この回のBacklogの課題の番号。課題のアドレスの最後の部分</span><input id="blIssue" value="${esc(ep.backlogKey || "")}" placeholder="CR_EDITING_UPLOADING-910"></label>
+  <p class="meta" style="margin:8px 0 0">投稿に使うBacklogのキー: ${has ? "✓ この端末に保存済み" : '未設定 <button type="button" class="sm" id="blKeyGo">設定で入れる</button>'}</p>
   <div class="row" style="margin-top:12px"><button class="pri" id="blGo" ${o.text ? "" : "disabled"}>Backlogに投稿</button><button id="cp">コピー</button>${ep.backlogKey ? `<a class="btn ghost" target="_blank" rel="noopener" href="https://coten.backlog.com/view/${esc(ep.backlogKey)}">課題を開く</a>` : ""}<button class="ghost" id="doneBtn">${ep.done ? "確認済みを外す" : "確認済みにする"}</button></div>
-  <p class="meta" id="cpm">${ep.postedAt ? "前回の投稿: " + new Date(ep.postedAt).toLocaleString("ja-JP") : ""}</p>`;
+  <p class="meta" id="cpm">${ep.postedAt ? "前回の投稿: " + new Date(ep.postedAt).toLocaleString("ja-JP") : ""}</p>
+  <p class="hint">「コピー」は、文面だけ写して、自分でBacklogに貼りたいときに使う。「確認済みにする」は、一覧でこの回に済みの印を付けるだけで、Backlogには何も送らない。</p>`;
+  { const g = $("#blKeyGo"); if (g) g.onclick = () => $("#setBtn").click(); }
   $("#cp").onclick = () => navigator.clipboard.writeText(o.text).then(() => $("#cpm").textContent = "コピーした", () => $("#cpm").textContent = "コピーできなかった");
   $("#doneBtn").onclick = () => updateDoc(doc(db, "episodes", ep.id), { done: !ep.done });
   $("#blIssue").onchange = e => updateDoc(doc(db, "episodes", ep.id), { backlogKey: e.target.value.trim() });
-  $("#blK").onchange = e => { const v = e.target.value.trim(); if (v) { try { localStorage.setItem("onsei-backlog-key", v); } catch (x) {} e.target.value = ""; e.target.placeholder = "保存した"; } };
   let armed = false;
   $("#blGo").onclick = async () => {
     const issue = $("#blIssue").value.trim(), btn = $("#blGo"), msg = $("#cpm");
-    if (!blKey()) { msg.textContent = "先にBacklogのAPIキーを入れて。"; return; }
+    if (!blKey()) { msg.textContent = "先に、右上の「設定」でBacklogのキーを入れて。"; return; }
     if (!issue) { msg.textContent = "Backlogの課題キーを入れて。"; return; }
     if (!armed) { armed = true; btn.textContent = `上の内容を ${issue} に投稿する(確定)`; btn.style.background = "var(--red)"; btn.style.borderColor = "var(--red)"; btn.style.color = "#fff"; msg.textContent = "上の枠の文面が、そのまま深井名義のコメントになる。よければもう一度押す。"; return; }
     btn.disabled = true; msg.textContent = "投稿中…";
