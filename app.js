@@ -376,11 +376,13 @@ const fubiChecked = new Set();
 async function ensureFubiTx(e, force) {
   if (!e || !e.id || !e.srcName || !driveToken || !navigator.onLine) return null;
   const base = String(e.srcName).replace(/\.[a-z0-9]+$/i, ""), k = e.id + "|" + base; if (!force && fubiChecked.has(k)) return null; fubiChecked.add(k);
-  const fs = await driveList(`name = '${base.replace(/\\/g, "\\\\").replace(/'/g, "\\'")}_補正後.txt' and trashed=false`, "id,name,modifiedTime");
-  const f = fs.sort((a, b) => String(b.modifiedTime).localeCompare(String(a.modifiedTime)))[0]; if (!f || e.txSrc === f.id) return null;
+  // クラウドの見張り(ウルナンム)がAIで直した字幕「<音源名>_AI補正.txt」があれば、それを優先する(直し済みなので、この端末では直さない)
+  const q = base.replace(/\\/g, "\\\\").replace(/'/g, "\\'"), newest = fs => fs.sort((a, b) => String(b.modifiedTime).localeCompare(String(a.modifiedTime)))[0];
+  const fx = newest(await driveList(`name = '${q}_AI補正.txt' and trashed=false`, "id,name,modifiedTime"));
+  const f = fx || newest(await driveList(`name = '${q}_補正後.txt' and trashed=false`, "id,name,modifiedTime")); if (!f || e.txSrc === f.id) return null;
   const list = parseTranscript(await (await gdrive(`files/${f.id}?alt=media&supportsAllDrives=true`)).text(), f.name); if (list.length < 5) return null;
   await saveTranscript(e.id, list);
-  const upd = { txSrc: f.id, txSrcName: f.name, txFixed: false, txSeg: true, txSegFail: 0, txNoAuto: false, txStale: false }; // 発言ごとに区切ってあるので、区切り直しは要らない
+  const upd = { txSrc: f.id, txSrcName: f.name, txFixed: !!fx, txFixedBy: fx ? "cloud" : "", txSeg: true, txSegFail: 0, txNoAuto: false, txStale: false }; // 発言ごとに区切ってあるので、区切り直しは要らない
   await updateDoc(doc(db, "episodes", e.id), upd);
   return { ...upd, chunks: Math.ceil(list.length / 150), list };
 }
@@ -393,7 +395,7 @@ async function autoTx(id, eHint) {
     if (sw) {
       const { list, ...flags } = sw; e = { ...(episodes.find(x => x.id === id) || e), ...flags };
       if (ep && ep.id === id) { ep = { ...ep, ...flags }; if (cmt) segLater = { id, list }; else { segs = fixTx(list); fbPlaceKey = ""; if (!$("#selPanel").hidden) { rangePick = null; $("#selPanel").hidden = true; selInfo = null; } if (view.name === "ep") renderEp(); } }
-      toast("この版の音源から起こした字幕に入れ替えた", null, null, 6000);
+      toast(flags.txFixedBy === "cloud" ? "AIで直し済みの字幕に入れ替えた" : "この版の音源から起こした字幕に入れ替えた", null, null, 6000);
     }
   } catch (x) {}
   if (e.chunks && (!e.txFixed || !e.txSeg)) queueAutoFix(id, e);
