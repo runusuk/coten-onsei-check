@@ -33,6 +33,10 @@ const idbDel = async k => { const d = await idb; return new Promise(r => { const
 
 /* ---------- ドライブ ---------- */
 const TOKEN_KEY = "onsei-drive-token";
+/* iPhone Duoの見開き(横に広く縦が低い、指で使う画面)では、音源チェックの画面を詰めて字幕を広く見せる(龍之介 2027-01-01)。
+   並びは1列のまま。見た目は style.css の html.duo。URLに ?duo=1 を付けると、どの端末でもこの見た目になる(確かめる用) */
+{ const mq = matchMedia("(pointer: coarse) and (orientation: landscape) and (min-width: 700px) and (max-height: 860px)"), force = /[?&]duo=1\b/.test(location.search);
+  const set = () => document.documentElement.classList.toggle("duo", force || mq.matches); set(); try { mq.addEventListener("change", set); } catch (e) {} }
 let driveToken = null;
 try { const t = JSON.parse(sessionStorage.getItem(TOKEN_KEY) || "null"); if (t && t.exp > Date.now()) driveToken = t.v; } catch (e) {}
 function setToken(v) { driveToken = v; try { sessionStorage.setItem(TOKEN_KEY, JSON.stringify({ v, exp: Date.now() + 50 * 60 * 1000 })); } catch (e) {} try { titlesSoon(); inboxSoon(); fubiSoon(); } catch (e) {} }
@@ -531,7 +535,7 @@ if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catc
 
 onAuthStateChanged(auth, u => {
   if (u && !/@coten\.co\.jp$/i.test(u.email || "")) { signOut(auth); banner("COTENのアカウント(@coten.co.jp)でログインして。"); return; }
-  me = u;
+  me = u; if (u) banner(""); // 一度閉じたログイン画面の「ログインできなかった」が、成功したあとも残らないように
   $("#who").innerHTML = u ? `${esc(u.displayName || u.email)} <button class="sm ghost" id="out">ログアウト</button>` : "";
   if (u) { $("#out").onclick = () => { sessionStorage.removeItem(TOKEN_KEY); $("#setDlg").close(); signOut(auth); }; startData(); route(); refreshSaved(); }
   else { if (unsubEps) unsubEps(); renderLogin(); }
