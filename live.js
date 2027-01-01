@@ -100,6 +100,7 @@ async function loadPacks() {
   packs = fs.filter(f => /^収録カンペ__/.test(f.name));
   const sel = $("#packSel"); sel.innerHTML = `<option value="">(選ぶ)</option>` + packs.map(f => `<option value="${f.id}">${esc(f.name.replace(/^収録カンペ__|\.json$/g, ""))}</option>`).join("");
   sel._corpus = fs.filter(f => /^文献__/.test(f.name));
+  sel._parts = fs.filter(f => /^文献分割__/.test(f.name)); // 7MBを超える文献は分割して置く。文献__*.json の parts に名前が並ぶ
   if (packs.length === 1) { sel.value = packs[0].id; sel.onchange(); }
 }
 $("#packSel").onchange = async () => {
@@ -118,6 +119,15 @@ $("#packSel").onchange = async () => {
     if (cf) {
       $("#sCorpus").textContent = "参考文献を読み込み中…";
       const c = await dget(cf.id);
+      if (Array.isArray(c.parts) && c.parts.length) {
+        c.books = [...(c.books || [])];
+        for (let k = 0; k < c.parts.length; k++) {
+          const pf = ($("#packSel")._parts || []).find(f => f.name === c.parts[k]);
+          if (!pf) throw new Error("参考文献の分割ファイルが見つからない: " + c.parts[k]);
+          $("#sCorpus").textContent = `参考文献を読み込み中… (${k + 1}/${c.parts.length})`;
+          c.books.push(...((await dget(pf.id)).books || []));
+        }
+      }
       const pl = c.pageLabel === "PDF" ? "PDF p." : "p."; pages = []; for (const b of c.books || []) (b.pages || []).forEach((t, i) => { if (t && t.length > 40) pages.push({ b: b.title, p: (b.first || 1) + i, pl, t: t.normalize("NFKC") }); });
       $("#sCorpus").className = "st ok"; $("#sCorpus").textContent = `参考文献 ${(c.books || []).length}冊・${pages.length}ページ`;
     } else { $("#sCorpus").textContent = "参考文献なし(カンペだけで照らし合わせる)"; }
