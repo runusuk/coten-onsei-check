@@ -108,7 +108,7 @@ $("#packSel").onchange = async () => {
     if (cf) {
       $("#sCorpus").textContent = "参考文献を読み込み中…";
       const c = await dget(cf.id);
-      pages = []; for (const b of c.books || []) (b.pages || []).forEach((t, i) => { if (t && t.length > 40) pages.push({ b: b.title, p: (b.first || 1) + i, t }); });
+      const pl = c.pageLabel === "PDF" ? "PDF p." : "p."; pages = []; for (const b of c.books || []) (b.pages || []).forEach((t, i) => { if (t && t.length > 40) pages.push({ b: b.title, p: (b.first || 1) + i, pl, t: t.normalize("NFKC") }); });
       $("#sCorpus").className = "st ok"; $("#sCorpus").textContent = `参考文献 ${(c.books || []).length}冊・${pages.length}ページ`;
     } else { $("#sCorpus").textContent = "参考文献なし(カンペだけで照らし合わせる)"; }
   } catch (e) { toast("読み込めなかった: " + (e.message || e)); }
@@ -209,11 +209,13 @@ function drawTx() {
 function drawInterim() { const e = $("#interim"); if (e) e.textContent = interim; if ($("#follow").checked) { const s = $("#tx"); s.scrollTop = s.scrollHeight; } }
 
 /* ---------- 参考文献から関係するページを探す ---------- */
+const KNUM = d => String(d).replace(/\d/g, c => "〇一二三四五六七八九"[c]);
 function terms(text) {
-  const t = new Set();
-  (text.match(/[ァ-ヶー・]{3,}/g) || []).forEach(w => t.add(w.replace(/^・|・$/g, "")));
+  const t = new Set(); text = text.normalize("NFKC");
+  (text.match(/[ァ-ヶー・]{3,}/g) || []).forEach(w => { w = w.replace(/^・|・$/g, ""); t.add(w); w.split("・").forEach(x => { if (x.length >= 3) t.add(x); }); });
+  (text.match(/\d+世/g) || []).forEach(w => { t.add(w); t.add(KNUM(w)); });
   (text.match(/[一-龥々]{2,6}/g) || []).forEach(w => { if (!/^(自分|感じ|意味|本当|結局|全然|最初|最後|今回|時代|人間|世界|場合|部分|理由|関係|話題|問題)$/.test(w)) t.add(w); });
-  (text.match(/\d{3,4}年|\d+(?:歳|人|万|億|回|年間|世紀)/g) || []).forEach(w => t.add(w));
+  (text.match(/\d{3,4}年|\d+(?:歳|人|万|億|回|年間|世紀)/g) || []).forEach(w => { t.add(w); t.add(KNUM(w)); });
   (pack?.vocab || []).forEach(v => { if (v && text.includes(v)) t.add(v); });
   return [...t].filter(w => w.length >= 2).slice(0, 40);
 }
@@ -293,7 +295,7 @@ async function checkNow(final) {
     const cur = fresh.map(l => `[${fmt(l.t)}] ${l.x}`).join("\n");
     const hits = searchPages(before.slice(-300) + text);
     const ctx = `<カンペ>\n${pack?.kanpe || "(なし)"}\n</カンペ>\n\n<話者>\n${(pack?.speakers || ["深井", "ヤンヤン", "樋口"]).join("、")}\n</話者>`;
-    const user = `<参考文献の抜き出し>\n${hits.map(p => `『${p.b}』p.${p.p}\n${p.t.slice(0, 1400)}`).join("\n---\n") || "(該当なし)"}\n</参考文献の抜き出し>\n\n<既に出した要確認>\n${alerts.slice(-30).map(a => `${a.at} ${a.said}`).join("\n") || "(なし)"}\n</既に出した要確認>\n\n<直前の流れ(照らし合わせ済み)>\n${before || "(なし)"}\n</直前の流れ>\n\n<新しい文字起こし(これを照らし合わせる)>\n${cur}\n</新しい文字起こし>`;
+    const user = `<参考文献の抜き出し>\n${hits.map(p => `『${p.b}』${p.pl || "p."}${p.p}\n${p.t.slice(0, 1400)}`).join("\n---\n") || "(該当なし)"}\n</参考文献の抜き出し>\n\n<既に出した要確認>\n${alerts.slice(-30).map(a => `${a.at} ${a.said}`).join("\n") || "(なし)"}\n</既に出した要確認>\n\n<直前の流れ(照らし合わせ済み)>\n${before || "(なし)"}\n</直前の流れ>\n\n<新しい文字起こし(これを照らし合わせる)>\n${cur}\n</新しい文字起こし>`;
     const body = { model: AI_MODEL, max_tokens: 1500, system: SYS, messages: [{ role: "user", content: [{ type: "text", text: ctx, cache_control: { type: "ephemeral" } }, { type: "text", text: user }] }] };
     const r = await fetch("https://api.anthropic.com/v1/messages", { method: "POST", headers: { "content-type": "application/json", "x-api-key": key, "anthropic-version": "2023-06-01", "anthropic-dangerous-direct-browser-access": "true" }, body: JSON.stringify(body) });
     const j = await r.json().catch(() => ({}));
