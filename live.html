@@ -1,0 +1,119 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#0f1115">
+<title>収録チェック | オベロス</title>
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="style.css">
+<script>try{var t=localStorage.getItem("onsei-theme");if(t==="light"||t==="dark")document.documentElement.style.colorScheme=t;}catch(e){}</script>
+<style>
+  .lv{max-width:1280px;margin:0 auto;padding:12px 14px 40px}
+  .lv h2{font-size:1.05rem;margin:18px 0 8px}
+  .card{border:1px solid color-mix(in oklab,currentColor 18%,transparent);border-radius:10px;padding:12px 14px;margin:10px 0}
+  .card .row{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:6px 0}
+  .st{font-size:.9rem}
+  .st.ok::before{content:"✓ ";color:#2a9d5c}
+  .st.ng::before{content:"・ ";opacity:.6}
+  .card .row select{width:auto;flex:1 1 280px}
+  .card .row input[type=password]{width:auto;flex:1 1 220px}
+  input[type=checkbox]{width:auto}
+  .btn.sm{min-height:36px;padding:0 12px;font-size:14px}
+  .grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.15fr);gap:14px}
+  @media (max-width:860px){.grid{grid-template-columns:1fr}}
+  .pane{border:1px solid color-mix(in oklab,currentColor 18%,transparent);border-radius:10px;display:flex;flex-direction:column;min-height:60vh;max-height:78vh}
+  .pane h3{font-size:.95rem;margin:0;padding:10px 12px;border-bottom:1px solid color-mix(in oklab,currentColor 14%,transparent);display:flex;justify-content:space-between;align-items:center;gap:8px}
+  .scroll{overflow:auto;padding:8px 12px;flex:1}
+  .ltx p{margin:4px 0;line-height:1.6}
+  .ltx .tm{font-variant-numeric:tabular-nums;opacity:.55;margin-right:.5em;font-size:.85em}
+  .ltx .interim{opacity:.5}
+  .al{border-left:4px solid #999;padding:8px 10px;margin:8px 0;border-radius:4px;background:color-mix(in oklab,currentColor 4%,transparent)}
+  .al.l1{border-color:#d33}
+  .al.l2{border-color:#e08a00}
+  .al.l3{border-color:#888;opacity:.85}
+  .al .hd{font-size:.85rem;display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+  .al .lv1{font-weight:700}
+  .al .said{margin:4px 0;font-weight:600}
+  .al .ref{margin:2px 0;font-size:.92rem}
+  .al .src{font-size:.82rem;opacity:.7}
+  .al .acts{display:flex;gap:6px;margin-top:6px;flex-wrap:wrap}
+  .al.done{opacity:.45}
+  .big{font-size:1.05rem;padding:10px 18px}
+  .rec{display:inline-block;width:10px;height:10px;border-radius:50%;background:#d33;margin-right:6px;animation:bl 1.2s infinite}
+  @keyframes bl{50%{opacity:.25}}
+  @media (prefers-reduced-motion:reduce){.rec{animation:none}}
+  .meter{width:120px;height:8px;border-radius:4px;background:color-mix(in oklab,currentColor 12%,transparent);overflow:hidden}
+  .meter i{display:block;height:100%;width:0;background:#2a9d5c}
+  .log{font-size:.8rem;opacity:.7;white-space:pre-wrap;max-height:120px;overflow:auto}
+</style>
+</head>
+<body>
+<header class="top">
+  <a class="brand" href="./">オベロス</a>
+  <a class="btn sm ghost" href="./">← 一覧へ</a>
+  <span class="meta">収録チェック</span>
+  <span id="net" class="net"></span>
+</header>
+<main class="lv" id="lv">
+  <section id="setup">
+    <p class="hint">収録中の話を数秒おきに文字にして、カンペと参考文献に照らし、言い過ぎ・不正確・言い間違いを同席者に知らせる画面。話している人には見せない。</p>
+
+    <div class="card">
+      <h2 style="margin-top:0">1. 準備</h2>
+      <div class="row"><span id="sAuth" class="st ng">Googleにログイン</span><button type="button" class="sm" id="bAuth">ログイン</button></div>
+      <div class="row"><span id="sGem" class="st ng">文字起こしのキー(Google Gemini)</span>
+        <span id="gemSaved" hidden><span class="meta" id="gemTail"></span> <button type="button" class="sm ghost" id="gemDel">消す</button></span>
+        <span id="gemEmpty"><input id="gemIn" type="password" autocomplete="off" placeholder="AIza… を貼る" style="width:240px"> <button type="button" class="sm pri" id="gemSave">保存</button></span>
+      </div>
+      <p class="hint">キーはこのパソコンの中にだけ保存される。使うと、収録中の音声がGoogleに送られ、使った分だけ料金がかかる。</p>
+      <div class="row"><span id="sAi" class="st ng">照らし合わせのキー(Anthropic)</span><span class="meta">オベロスの「設定」で入れたものを使う</span></div>
+    </div>
+
+    <div class="card">
+      <h2 style="margin-top:0">2. どの回を収録するか</h2>
+      <div class="row"><select id="packSel" style="min-width:280px"><option value="">(ログインすると、用意されたカンペが出る)</option></select><button type="button" class="sm" id="bReload">読み直す</button></div>
+      <div id="packInfo" class="hint"></div>
+      <div class="row"><span id="sCorpus" class="st ng">参考文献</span></div>
+    </div>
+
+    <div class="card">
+      <h2 style="margin-top:0">3. マイク</h2>
+      <div class="row"><select id="micSel" style="min-width:280px"><option value="">(既定のマイク)</option></select><button type="button" class="sm" id="bMicTest">音を確かめる</button><span class="meter"><i id="meter0"></i></span></div>
+      <p class="hint">収録の音が入っているマイク(オーディオインターフェース)を選ぶ。初回はブラウザがマイクの使用許可を聞く。</p>
+    </div>
+
+    <div class="row" style="margin-top:14px"><button type="button" class="pri big" id="bStart" disabled>収録チェックを始める</button><span id="startWhy" class="meta"></span></div>
+  </section>
+
+  <section id="live" hidden>
+    <div class="row" style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:6px 0 10px">
+      <span><span class="rec"></span><b id="elapsed">0:00</b></span>
+      <span class="meter"><i id="meter"></i></span>
+      <span id="liveTitle" class="meta"></span>
+      <span id="liveStat" class="meta"></span>
+      <span style="flex:1"></span>
+      <button type="button" class="sm" id="bCheckNow">いま照らし合わせる</button>
+      <button type="button" class="sm" id="bPause">一時停止</button>
+      <button type="button" class="sm pri" id="bStop">収録終わり</button>
+    </div>
+    <div class="grid">
+      <div class="pane"><h3>文字起こし <label class="meta"><input type="checkbox" id="follow" checked> 最新に追従</label></h3><div class="scroll ltx" id="tx"></div></div>
+      <div class="pane"><h3><span>要確認 <span id="alCount" class="meta"></span></span><label class="meta"><input type="checkbox" id="showMinor"> 任意も表示</label></h3><div class="scroll" id="alerts"><p class="hint">まだない。話が進むと、1分ほどごとに照らし合わせる。</p></div></div>
+    </div>
+    <details style="margin-top:10px"><summary class="meta">動きの記録</summary><div class="log" id="log"></div></details>
+  </section>
+
+  <section id="done" hidden>
+    <div class="card">
+      <h2 style="margin-top:0">収録チェックのまとめ</h2>
+      <div id="sum"></div>
+      <div class="row"><button type="button" class="sm pri" id="bSaveDrive">ドライブに保存(収録後チェック用)</button><button type="button" class="sm" id="bDlMd">alerts.md を保存</button><button type="button" class="sm" id="bDlTx">文字起こしを保存</button><span id="saveMsg" class="meta"></span></div>
+      <div class="row"><button type="button" class="sm ghost" id="bAgain">別の回を始める</button></div>
+    </div>
+  </section>
+</main>
+<div id="toast" class="toast" role="status" hidden></div>
+<script type="module" src="live.js"></script>
+</body>
+</html>
