@@ -479,3 +479,9 @@ html.duo #pRateBtn .spl{display:none}
 html.duo .marks button{min-height:32px;font-size:12px;padding:0 12px}
 html.duo .marks .sep{margin:6px 2px}
 html.duo{--tx-size:18px}
+html.duo .player{padding-left:max(14px,env(safe-area-inset-left),calc((100vw - 860px)/2));padding-right:max(14px,env(safe-area-inset-right),calc((100vw - 860px)/2))}
+@media(max-width:600px){
+  html.duo .eptitle{flex-wrap:wrap;gap:0 10px}
+  html.duo .eptitle h1{white-space:normal;line-height:1.35}
+  html.duo .astat{margin-left:0}
+}

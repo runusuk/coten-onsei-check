@@ -1,5 +1,5 @@
 // オフライン用: アプリ本体とFirebaseのプログラムを端末に保存しておく
-const V = "onsei-v44";
+const V = "onsei-v45";
 const SHELL = ["./", "index.html", "style.css", "app.js", "live.html", "live.js", "firebase-config.js", "manifest.json", "icon.svg", "apple-touch-icon.png",
   "https://www.gstatic.com/firebasejs/11.0.2/firebase-app.js",
   "https://www.gstatic.com/firebasejs/11.0.2/firebase-auth.js",
