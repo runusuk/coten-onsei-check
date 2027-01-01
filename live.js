@@ -26,7 +26,7 @@ const GEM_MODEL = "models/gemini-3.5-transcribe-live";
 const AI_MODEL = "claude-sonnet-5-5";
 const LIVE_DIR = "オベロス_収録チェック", EXPORT_DIR = "オベロス_書き出し";
 const SESSION_MAX = 570; // 秒。Geminiの1接続は10分までなので、その前につなぎ替える
-const CHECK_EVERY = 60;  // 秒ごとに照らし合わせる
+const CHECK_EVERY = 3;   // 秒ごとに照らし合わせる(龍之介 2027-01-01: 3秒ごと。新しく確定した文があるときだけ送る)
 const BACKUP = "onsei-live-backup";
 
 /* ---------- ログインとドライブ ---------- */
@@ -292,7 +292,7 @@ let alerts = [], checkedTo = 0, checking = false;
 async function checkNow(final) {
   if (checking) return; const fresh = lines.filter(l => l.t >= checkedTo - 0.01 && !l.c);
   const text = fresh.map(l => l.x).join("");
-  if (!fresh.length || (!final && text.length < 60)) return;
+  if (!fresh.length || (!final && text.length < 8)) return;
   checking = true; $("#liveStat").textContent = "照らし合わせ中…";
   try {
     const key = ls.get(AI_KEY); if (!key) throw new Error("Anthropicのキーがない");
@@ -323,7 +323,7 @@ function drawAlerts() {
   const minor = $("#showMinor").checked, el = $("#alerts");
   const vis = alerts.filter(a => minor || a.level !== "任意");
   $("#alCount").textContent = `必須 ${alerts.filter(a => a.level === "必須").length} / 推奨 ${alerts.filter(a => a.level === "推奨").length} / 任意 ${alerts.filter(a => a.level === "任意").length}`;
-  if (!vis.length) { el.innerHTML = `<p class="hint">まだない。話が進むと、1分ほどごとに照らし合わせる。</p>`; return; }
+  if (!vis.length) { el.innerHTML = `<p class="hint">まだない。新しく文字になった分を、数秒ごとに照らし合わせる。</p>`; return; }
   el.innerHTML = vis.slice().reverse().map(a => `<div class="al ${a.level === "必須" ? "l1" : a.level === "推奨" ? "l2" : "l3"} ${a.st ? "done" : ""}" data-id="${a.id}">
     <div class="hd"><span class="lv1">${esc(a.level)}</span><span>経過 ${esc(a.at)}頃</span>${a.spk ? `<span>${esc(a.spk)}</span>` : ""}<span class="meta">${esc(a.act)}</span>${a.st ? `<span class="tag">${esc(a.st)}</span>` : ""}</div>
     <div class="said">「${esc(a.said)}」</div>
