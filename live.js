@@ -76,7 +76,8 @@ function readyUI() {
   const why = !me ? "Googleにログインして" : !ls.get(GEM_KEY) ? "文字起こしのキーを入れて" : !ls.get(AI_KEY) ? "オベロスの設定でAnthropicのキーを入れて" : !pack ? "収録する回を選んで" : "";
   $("#bStart").disabled = !!why; $("#startWhy").textContent = why;
 }
-$("#gemSave").onclick = () => { const v = $("#gemIn").value.trim(); if (!/^AIza[0-9A-Za-z_-]{20,}$/.test(v)) { toast("GoogleのAPIキーは AIza で始まる"); return; } ls.set(GEM_KEY, v); $("#gemIn").value = ""; keysUI(); toast("キーを保存した(このパソコンの中だけ)"); };
+// 新しい種類のキー(auth key)は AIza で始まらないので、形は問わない
+$("#gemSave").onclick = () => { const v = $("#gemIn").value.trim(); if (v.length < 20 || /\s/.test(v)) { toast("キーが短いか、途中に空白が入っている。コピーし直して"); return; } ls.set(GEM_KEY, v); $("#gemIn").value = ""; keysUI(); toast("キーを保存した(このパソコンの中だけ)"); };
 $("#gemDel").onclick = () => { if (confirm("文字起こしのキーを、このパソコンから消す？")) { ls.set(GEM_KEY, ""); keysUI(); } };
 $("#bAuth").onclick = async () => { try { await connect(); } catch (e) { toast("ログインできなかった: " + (e.message || e)); } };
 $("#bReload").onclick = () => loadPacks();
