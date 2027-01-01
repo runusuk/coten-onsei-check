@@ -64,7 +64,7 @@ async function dput(dir, name, text, mime = "text/markdown") {
 }
 
 /* ---------- 準備の画面 ---------- */
-let packs = [], pack = null, pages = []; // pages: [{b:書名, p:ページ, t:本文}]
+let packs = [], pack = null, pages = [], script = []; // script: 台本の段落 [{i, t}] // pages: [{b:書名, p:ページ, t:本文}]
 function keysUI() {
   const g = ls.get(GEM_KEY);
   $("#gemSaved").hidden = !g; $("#gemEmpty").hidden = !!g; $("#gemTail").textContent = g ? "保存済み(…" + g.slice(-4) + ")" : "";
@@ -109,6 +109,9 @@ $("#packSel").onchange = async () => {
     pack = j;
     $("#packInfo").innerHTML = `${esc(j.series || "")} ${esc(j.no || "")} ${esc(j.title || "")}<br>カンペ ${Math.round((j.kanpe || "").length / 100) / 10}千字 ・ 固有名詞 ${(j.vocab || []).length}語`;
     readyUI();
+    script = []; $("#sScript").className = "st ng"; $("#sScript").textContent = "台本";
+    if (j.scriptId) loadScript(j.scriptId).catch(e => { $("#sScript").textContent = "台本を読めなかった: " + (e.message || e); });
+    else $("#sScript").textContent = "台本なし(カンペと参考文献だけで照らし合わせる)";
     const cf = ($("#packSel")._corpus || []).find(f => f.name === j.corpusFile) || ($("#packSel")._corpus || [])[0];
     if (cf) {
       $("#sCorpus").textContent = "参考文献を読み込み中…";
@@ -118,6 +121,27 @@ $("#packSel").onchange = async () => {
     } else { $("#sCorpus").textContent = "参考文献なし(カンペだけで照らし合わせる)"; }
   } catch (e) { toast("読み込めなかった: " + (e.message || e)); }
 };
+
+
+/* ---------- 台本(ドライブのGoogleドキュメントを、始めるたびに最新で読む) ---------- */
+async function loadScript(id) {
+  $("#sScript").textContent = "台本を読み込み中…";
+  const meta = await (await gfetch(`${GFI}/${id}?fields=name,modifiedTime&supportsAllDrives=true`)).json();
+  const txt = (await (await gfetch(`${GFI}/${id}/export?mimeType=text/plain&supportsAllDrives=true`)).text()).normalize("NFKC");
+  const paras = txt.split(/\n+/).map(x => x.trim()).filter(Boolean);
+  script = []; let buf = "";
+  for (const p of paras) { if ((buf + p).length > 700 && buf) { script.push({ i: script.length + 1, t: buf }); buf = ""; } buf += (buf ? "\n" : "") + p; }
+  if (buf) script.push({ i: script.length + 1, t: buf });
+  const add = new Set(); (txt.match(/[ァ-ヶー]{3,}(?:・[ァ-ヶー]{2,})*/g) || []).forEach(w => add.add(w));
+  pack.vocab = [...new Set([...(pack.vocab || []), ...add])].slice(0, 400);
+  $("#sScript").className = "st ok"; $("#sScript").textContent = `台本「${meta.name}」${Math.round(txt.length / 1000)}千字(${new Date(meta.modifiedTime).toLocaleString("ja-JP")} 時点)`;
+}
+function searchScript(text, k = 3) {
+  if (!script.length) return [];
+  const ts = terms(text); if (!ts.length) return [];
+  return script.map(c => { let s = 0, hit = 0; for (const w of ts) if (c.t.includes(w)) { s += w.length >= 4 ? 1.5 : 1; hit++; } return { c, s, hit }; })
+    .filter(x => x.hit >= 2).sort((a, b) => b.s - a.s).slice(0, k).map(x => x.c);
+}
 
 /* ---------- マイク ---------- */
 async function listMics() {
@@ -238,7 +262,7 @@ function searchPages(text, k = 5) {
 }
 
 /* ---------- 照らし合わせ(Claude) ---------- */
-const SYS = `あなたはCOTEN RADIOの収録に同席するファクトチェック係。収録中の文字起こしを、カンペと参考文献の抜き出しに照らし、話者がその場で言い直すか、後でカットするかを決める材料を出す。
+const SYS = `あなたはCOTEN RADIOの収録に同席するファクトチェック係。収録中の文字起こしを、台本の該当箇所・カンペ・参考文献の抜き出しに照らし、話者がその場で言い直すか、後でカットするかを決める材料を出す。
 
 <背景>
 事実の誤りの多くは台本ではなく収録中の言い回しから生まれる。発言に「多分/確か/ぐらい/だっけ」を含む誤りが過去に約110件あった。収録中に拾えれば、その場で言い直せる。
@@ -253,7 +277,7 @@ const SYS = `あなたはCOTEN RADIOの収録に同席するファクトチェ�
 </拾うもの>
 
 <判断の決まり>
-- 照合元は、渡したカンペと参考文献の抜き出しだけ。あなたの記憶だけを根拠に「誤り」としない。照合元にない主張で気になるものは level を「任意」、ref を「要確認(カンペ・文献になし)」にする
+- 照合元は、渡した台本の該当箇所・カンペ・参考文献の抜き出しだけ。台本と発言が食い違い、台本の方が参考文献と合っているなら、src は「台本 段落N」と書く。台本自体が参考文献と食い違っていたら、それも ref に書く(台本の誤りも収録前に直したいので)。あなたの記憶だけを根拠に「誤り」としない。照合元にない主張で気になるものは level を「任意」、ref を「要確認(カンペ・文献になし)」にする
 - 文字起こしには聞き間違いがある。音の似た語の取り違えと思われるものは、話者の誤りとして出さない
 - 話者がすぐ後で自分で言い直しているものは出さない
 - 既に出した要確認(後で渡す)と同じものは出さない
@@ -261,7 +285,7 @@ const SYS = `あなたはCOTEN RADIOの収録に同席するファクトチェ�
 </判断の決まり>
 
 <出力>
-1件につき1行のJSON。項目: {"at":"mm:ss(文字起こしの時刻)","level":"必須|推奨|任意","spk":"話者(推定。わからなければ空)","said":"発言の要約(30字以内)","ref":"カンペ/文献ではどうなっているか(40字以内)","src":"カンペ or 書名 p.ページ","act":"その場で言い直し|後でカット|要確認"}
+1件につき1行のJSON。項目: {"at":"mm:ss(文字起こしの時刻)","level":"必須|推奨|任意","spk":"話者(推定。わからなければ空)","said":"発言の要約(30字以内)","ref":"カンペ/文献ではどうなっているか(40字以内)","src":"台本 段落N / カンペ / 書名 PDF p.ページ","act":"その場で言い直し|後でカット|要確認"}
 出すものがなければ NONE とだけ書く。ほかの文は書かない。
 </出力>
 
@@ -299,8 +323,9 @@ async function checkNow(final) {
     const before = lines.filter(l => !fresh.includes(l)).slice(-2).map(l => `[${fmt(l.t)}] ${l.x}`).join("\n");
     const cur = fresh.map(l => `[${fmt(l.t)}] ${l.x}`).join("\n");
     const hits = searchPages(text); // 文献は最新の発言だけで探す
+    const shits = searchScript(text);
     const ctx = `<カンペ>\n${pack?.kanpe || "(なし)"}\n</カンペ>\n\n<話者>\n${(pack?.speakers || ["深井", "ヤンヤン", "樋口"]).join("、")}\n</話者>`;
-    const user = `<参考文献の抜き出し>\n${hits.map(p => `『${p.b}』${p.pl || "p."}${p.p}\n${p.t.slice(0, 1400)}`).join("\n---\n") || "(該当なし)"}\n</参考文献の抜き出し>\n\n<既に出した要確認>\n${alerts.slice(-30).map(a => `${a.at} ${a.said}`).join("\n") || "(なし)"}\n</既に出した要確認>\n\n<直前の流れ(照らし合わせ済み)>\n${before || "(なし)"}\n</直前の流れ>\n\n<新しい文字起こし(これを照らし合わせる)>\n${cur}\n</新しい文字起こし>`;
+    const user = `<台本の該当箇所>\n${shits.map(c => `[台本 段落${c.i}]\n${c.t}`).join("\n---\n") || "(該当なし)"}\n</台本の該当箇所>\n\n<参考文献の抜き出し>\n${hits.map(p => `『${p.b}』${p.pl || "p."}${p.p}\n${p.t.slice(0, 1400)}`).join("\n---\n") || "(該当なし)"}\n</参考文献の抜き出し>\n\n<既に出した要確認>\n${alerts.slice(-30).map(a => `${a.at} ${a.said}`).join("\n") || "(なし)"}\n</既に出した要確認>\n\n<直前の流れ(照らし合わせ済み)>\n${before || "(なし)"}\n</直前の流れ>\n\n<新しい文字起こし(これを照らし合わせる)>\n${cur}\n</新しい文字起こし>`;
     const body = { model: AI_MODEL, max_tokens: 1500, system: SYS, messages: [{ role: "user", content: [{ type: "text", text: ctx, cache_control: { type: "ephemeral" } }, { type: "text", text: user }] }] };
     const r = await fetch("https://api.anthropic.com/v1/messages", { method: "POST", headers: { "content-type": "application/json", "x-api-key": key, "anthropic-version": "2023-06-01", "anthropic-dangerous-direct-browser-access": "true" }, body: JSON.stringify(body) });
     const j = await r.json().catch(() => ({}));
@@ -314,7 +339,7 @@ async function checkNow(final) {
       alerts.push({ id: Date.now().toString(36) + n, at: o.at || fmt(fresh[0].t), level: ["必須", "推奨", "任意"].includes(o.level) ? o.level : "任意", spk: o.spk || "", said: o.said, ref: o.ref || "", src: o.src || "", act: o.act || "", st: "" }); n++;
     }
     fresh.forEach(l => l.c = 1); checkedTo = fresh[fresh.length - 1].t + 0.01;
-    log(`照らし合わせた: 新しい文 ${fresh.length} 行・文献 ${hits.length} ページ → 要確認 ${n} 件`);
+    log(`照らし合わせた: 新しい文 ${fresh.length} 行・台本 ${shits.length} 段落・文献 ${hits.length} ページ → 要確認 ${n} 件`);
     drawAlerts(); backupSoon();
     aiFail = 0; $("#stopbar").hidden = true;
   } catch (e) {
