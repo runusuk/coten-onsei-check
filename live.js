@@ -296,9 +296,9 @@ async function checkNow(final) {
   checking = true; $("#liveStat").textContent = "照らし合わせ中…";
   try {
     const key = ls.get(AI_KEY); if (!key) throw new Error("Anthropicのキーがない");
-    const before = lines.filter(l => !fresh.includes(l)).slice(-6).map(l => `[${fmt(l.t)}] ${l.x}`).join("\n");
+    const before = lines.filter(l => !fresh.includes(l)).slice(-2).map(l => `[${fmt(l.t)}] ${l.x}`).join("\n");
     const cur = fresh.map(l => `[${fmt(l.t)}] ${l.x}`).join("\n");
-    const hits = searchPages(before.slice(-300) + text);
+    const hits = searchPages(text); // 文献は最新の発言だけで探す
     const ctx = `<カンペ>\n${pack?.kanpe || "(なし)"}\n</カンペ>\n\n<話者>\n${(pack?.speakers || ["深井", "ヤンヤン", "樋口"]).join("、")}\n</話者>`;
     const user = `<参考文献の抜き出し>\n${hits.map(p => `『${p.b}』${p.pl || "p."}${p.p}\n${p.t.slice(0, 1400)}`).join("\n---\n") || "(該当なし)"}\n</参考文献の抜き出し>\n\n<既に出した要確認>\n${alerts.slice(-30).map(a => `${a.at} ${a.said}`).join("\n") || "(なし)"}\n</既に出した要確認>\n\n<直前の流れ(照らし合わせ済み)>\n${before || "(なし)"}\n</直前の流れ>\n\n<新しい文字起こし(これを照らし合わせる)>\n${cur}\n</新しい文字起こし>`;
     const body = { model: AI_MODEL, max_tokens: 1500, system: SYS, messages: [{ role: "user", content: [{ type: "text", text: ctx, cache_control: { type: "ephemeral" } }, { type: "text", text: user }] }] };
