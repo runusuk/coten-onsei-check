@@ -46,6 +46,7 @@
   @media (prefers-reduced-motion:reduce){.rec{animation:none}}
   .meter{width:120px;height:8px;border-radius:4px;background:color-mix(in oklab,currentColor 12%,transparent);overflow:hidden}
   .meter i{display:block;height:100%;width:0;background:#2a9d5c}
+  .stopbar{background:#b3261e;color:#fff;padding:10px 14px;border-radius:8px;margin:6px 0 10px;font-weight:700}
   .log{font-size:.8rem;opacity:.7;white-space:pre-wrap;max-height:120px;overflow:auto}
 </style>
 </head>
@@ -102,6 +103,7 @@
       <button type="button" class="sm" id="bPause">一時停止</button>
       <button type="button" class="sm pri" id="bStop">収録終わり</button>
     </div>
+    <div id="stopbar" class="stopbar" hidden></div>
     <div class="grid">
       <div class="pane"><h3>文字起こし <label class="meta"><input type="checkbox" id="follow" checked> 最新に追従</label></h3><div class="scroll ltx" id="tx"></div></div>
       <div class="pane"><h3><span>要確認 <span id="alCount" class="meta"></span></span><label class="meta"><input type="checkbox" id="showMinor"> 任意も表示</label></h3><div class="scroll" id="alerts"><p class="hint">まだない。新しく文字になった分を、数秒ごとに照らし合わせる。</p></div></div>

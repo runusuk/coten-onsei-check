@@ -187,7 +187,7 @@ let reconnecting = false;
 async function reconnect() {
   if (reconnecting || !running) return; reconnecting = true;
   for (let i = 0; i < 5 && running; i++) { try { ws = await openWs(); log("Geminiにつなぎ直した"); break; } catch (e) { log(e.message); await new Promise(r => setTimeout(r, 2000 * (i + 1))); } }
-  reconnecting = false; if (!ws && running) toast("文字起こしが止まっている。ネットとキーを確かめて");
+  reconnecting = false; if (!ws && running) { toast("文字起こしが止まっている。ネットとキーを確かめて"); $("#stopbar").textContent = "⚠ 文字起こし(Gemini)が止まっている。ネット・キー・Googleの料金設定を確かめて"; $("#stopbar").hidden = false; }
 }
 async function rotate() { // 10分の上限の前に、新しい接続を先に開けてから古い方を閉じる(重なっている数秒は両方に送る)
   if (!ws || wsNext || paused) return;
@@ -288,7 +288,7 @@ const SYS = `あなたはCOTEN RADIOの収録に同席するファクトチェ�
 </例>
 
 出す前に、各行について確かめる: 時刻が文字起こしの時刻と合っているか / ref と src が渡した照合元に本当に書いてあるか / 同じ発言を2回出していないか。`;
-let alerts = [], checkedTo = 0, checking = false;
+let alerts = [], checkedTo = 0, checking = false, aiFail = 0;
 async function checkNow(final) {
   if (checking) return; const fresh = lines.filter(l => l.t >= checkedTo - 0.01 && !l.c);
   const text = fresh.map(l => l.x).join("");
@@ -316,7 +316,14 @@ async function checkNow(final) {
     fresh.forEach(l => l.c = 1); checkedTo = fresh[fresh.length - 1].t + 0.01;
     log(`照らし合わせた: 新しい文 ${fresh.length} 行・文献 ${hits.length} ページ → 要確認 ${n} 件`);
     drawAlerts(); backupSoon();
-  } catch (e) { log("照らし合わせ失敗: " + (e.message || e)); toast("照らし合わせできなかった: " + (e.message || e)); }
+    aiFail = 0; $("#stopbar").hidden = true;
+  } catch (e) {
+    const m = String(e.message || e); log("照らし合わせ失敗: " + m); aiFail++;
+    const why = /credit balance|billing|残高/i.test(m) ? "Anthropicの残高が切れた。管理画面でチャージするまで、右の要確認は出ない(文字起こしは続いている)"
+      : /api.key|authentication|401|invalid x-api-key/i.test(m) ? "Anthropicのキーが通らない。キーを確かめて"
+      : /rate|429|overloaded|529/i.test(m) ? "Anthropicが混んでいて断られた。少し待つと戻ることが多い" : "照らし合わせが止まっている: " + m.slice(0, 80);
+    if (aiFail >= (/credit|billing|api.key|authentication|401/i.test(m) ? 1 : 3)) { $("#stopbar").textContent = "⚠ " + why; $("#stopbar").hidden = false; }
+  }
   checking = false; $("#liveStat").textContent = "";
 }
 function drawAlerts() {
