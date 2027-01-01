@@ -5,10 +5,12 @@
 // カンペと参考文献は、ウルナンムがドライブの「オベロス_収録チェック」に置く(収録カンペ__*.json / 文献__*.json)。
 import { initializeApp } from "https://www.gstatic.com/firebasejs/11.0.2/firebase-app.js";
 import { getAuth, GoogleAuthProvider, signInWithPopup, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/11.0.2/firebase-auth.js";
+import { initializeFirestore, doc, setDoc, updateDoc, onSnapshot, collection, getDocs } from "https://www.gstatic.com/firebasejs/11.0.2/firebase-firestore.js";
 import { firebaseConfig } from "./firebase-config.js";
 
 const fb = initializeApp(firebaseConfig);
 const auth = getAuth(fb);
+const db = initializeFirestore(fb, {});
 const provider = new GoogleAuthProvider();
 provider.addScope("https://www.googleapis.com/auth/drive.readonly");
 provider.addScope("https://www.googleapis.com/auth/drive.file");
@@ -89,7 +91,7 @@ onAuthStateChanged(auth, u => {
   me = u && /@coten\.co\.jp$/.test(u.email || "") ? u : null;
   $("#sAuth").className = "st " + (me ? "ok" : "ng"); $("#sAuth").textContent = me ? "ログイン中: " + me.email : "Googleにログイン";
   $("#bAuth").hidden = !!me; readyUI();
-  if (me) loadPacks().catch(e => toast("カンペを読めなかった: " + (e.message || e)));
+  if (me) { loadPacks().catch(e => toast("カンペを読めなかった: " + (e.message || e))); listLive(); }
 });
 async function loadPacks() {
   const dir = await dirOf(LIVE_DIR, false);
@@ -228,7 +230,7 @@ function addLine(text) {
   const last = lines[lines.length - 1];
   if (last && last.x === text && now() - last.t < 8) return; // つなぎ替えの重なりで同じ文が2回来たとき
   lines.push({ t: Math.max(0, now() - Math.min(6, 1 + text.length / 8)), x: text }); // 確定は話し終わりに来るので、話し始めの時刻を長さからおおよそ戻す
-  drawTx(); backupSoon();
+  drawTx(); backupSoon(); shareSoon();
 }
 function drawTx() {
   const el = $("#tx");
@@ -363,8 +365,54 @@ function drawAlerts() {
     <div class="src">${esc(a.src)}</div>
     <div class="acts"><button type="button" class="sm" data-st="言い直し済み">言い直し済み</button><button type="button" class="sm" data-st="後でカット">後でカット</button><button type="button" class="sm ghost" data-st="問題なし">問題なし</button></div></div>`).join("");
 }
-$("#alerts").onclick = e => { const b = e.target.closest("button[data-st]"); if (!b) return; const a = alerts.find(x => x.id === b.closest(".al").dataset.id); if (!a) return; a.st = a.st === b.dataset.st ? "" : b.dataset.st; drawAlerts(); backupSoon(); };
+$("#alerts").onclick = e => { const b = e.target.closest("button[data-st]"); if (!b) return; const a = alerts.find(x => x.id === b.closest(".al").dataset.id); if (a) setSt(a, b.dataset.st); };
 $("#showMinor").onchange = drawAlerts;
+
+
+/* ---------- ほかのメンバーと共有(オベロスのデータベース config/live_<番号> に数秒ごとに書く) ----------
+   要確認は、話している本人ではなく同席者が見るもの。ほかのメンバーは自分の端末でこの画面を開き「いま収録中のチェックを見る」から入る。
+   「言い直し済み/後でカット/問題なし」は誰が押しても全員にそろう(st の中に、要確認の番号ごとに入れる) */
+let sid = null, viewer = false, shareT = 0, shareDirty = false, stMap = {}, unsub = null;
+const liveRef = id => doc(db, "config", "live_" + id);
+async function shareStart() {
+  sid = Date.now().toString(36); stMap = {};
+  try {
+    await setDoc(liveRef(sid), { kind: "onsei-live", running: true, host: me?.email || "", series: pack?.series || "", no: pack?.no || "", title: pack?.title || "", startedAt: Date.now(), updatedAt: Date.now(), elapsed: 0, lines: [], alerts: [], st: {} });
+    unsub = onSnapshot(liveRef(sid), d => { const v = d.data(); if (v && v.st) { stMap = v.st; alerts.forEach(a => { if (stMap[a.id] !== undefined) a.st = stMap[a.id]; }); drawAlerts(); } });
+    log("ほかのメンバーにも見えるようにした"); $("#shareStat").textContent = "ほかのメンバーにも表示中";
+  } catch (e) { sid = null; log("共有できなかった: " + (e.message || e)); $("#shareStat").textContent = "共有できていない(この画面だけ)"; }
+}
+function shareSoon() { if (!sid || viewer) return; shareDirty = true; if (shareT) return; shareT = setTimeout(shareFlush, 2500); }
+async function shareFlush(final) {
+  shareT = 0; if (!sid || (!shareDirty && !final)) return; shareDirty = false;
+  try { await updateDoc(liveRef(sid), { updatedAt: Date.now(), elapsed: Math.round(now()), running: !final, lines: lines.slice(-1500).map(l => ({ t: Math.round(l.t), x: l.x })), alerts: alerts.map(({ st, ...a }) => a) }); }
+  catch (e) { log("共有の書き込みに失敗: " + (e.message || e)); }
+}
+function setSt(a, v) { a.st = a.st === v ? "" : v; drawAlerts(); backupSoon(); if (sid) updateDoc(liveRef(sid), { ["st." + a.id]: a.st }).catch(e => log("状態をそろえられなかった: " + (e.message || e))); }
+async function listLive() {
+  const box = $("#watchBox"); if (!box || !me) return;
+  try {
+    const ds = await getDocs(collection(db, "config")); const rows = [];
+    ds.forEach(d => { const v = d.data(); if (d.id.startsWith("live_") && v.kind === "onsei-live" && Date.now() - (v.updatedAt || 0) < 12 * 3600e3) rows.push({ id: d.id.slice(5), ...v }); });
+    rows.sort((a, b) => b.updatedAt - a.updatedAt);
+    box.innerHTML = rows.length ? rows.map(r => `<div class="row"><span>${r.running && Date.now() - r.updatedAt < 60e3 ? '<span class="rec"></span>収録中' : "終了"}</span><b>${esc(r.series)} ${esc(r.no)}</b><span class="meta">${esc(r.host)} ・ ${fmt(r.elapsed)} ・ 要確認${(r.alerts || []).length}件</span><button type="button" class="sm pri" data-watch="${r.id}">見る</button></div>`).join("") : `<p class="hint">いま収録中のチェックはない(この12時間)。</p>`;
+  } catch (e) { box.innerHTML = `<p class="hint">一覧を読めなかった: ${esc(e.message || e)}</p>`; }
+}
+function watch(id) {
+  viewer = true; sid = id; $("#setup").hidden = true; $("#live").hidden = false;
+  ["#bCheckNow", "#bPause", "#bStop"].forEach(x => $(x).hidden = true); $("#bLeave").hidden = false;
+  $("#shareStat").textContent = "見ているだけ(マイク・キーは使わない)";
+  unsub = onSnapshot(liveRef(id), d => {
+    const v = d.data(); if (!v) return;
+    lines = (v.lines || []).map(l => ({ t: l.t, x: l.x, c: 1 })); stMap = v.st || {};
+    alerts = (v.alerts || []).map(a => ({ ...a, st: stMap[a.id] || "" }));
+    $("#liveTitle").textContent = `${v.series} ${v.no} ${v.title}`; $("#elapsed").textContent = fmt(v.elapsed) + (v.running ? "" : "(終了)");
+    $(".rec").style.visibility = v.running && Date.now() - v.updatedAt < 60e3 ? "visible" : "hidden";
+    drawTx(); drawAlerts();
+  }, e => toast("見られなかった: " + (e.message || e)));
+}
+$("#bWatchReload").onclick = () => listLive();
+$("#watchBox")?.addEventListener("click", e => { const b = e.target.closest("[data-watch]"); if (b) watch(b.dataset.watch); });
 
 /* ---------- 始める・止める ---------- */
 let running = false, timer = null, lastCheck = 0;
@@ -378,7 +426,7 @@ $("#bStart").onclick = async () => {
     onPcm = sendPcm; await openMic("#meter");
     t0 = performance.now() / 1000; lastCheck = 0;
     $("#setup").hidden = true; $("#live").hidden = false; $("#liveTitle").textContent = `${pack.series || ""} ${pack.no || ""} ${pack.title || ""}`;
-    drawTx(); drawAlerts(); log("始めた");
+    drawTx(); drawAlerts(); log("始めた"); shareStart();
     timer = setInterval(tick, 1000);
     try { await navigator.wakeLock?.request("screen"); } catch (e) {}
   } catch (e) { running = false; await closeMic(); try { ws && ws.close(); } catch (x) {} ws = null; toast(e.message || String(e)); readyUI(); }
@@ -389,6 +437,7 @@ function tick() {
   if (paused) return;
   if (ws && performance.now() / 1000 - ws.opened > SESSION_MAX) rotate();
   if (now() - lastCheck >= CHECK_EVERY) { lastCheck = now(); checkNow(false); }
+  if (Math.round(now()) % 15 === 0) shareSoon();
 }
 $("#bCheckNow").onclick = () => { lastCheck = now(); checkNow(true); };
 $("#bPause").onclick = () => {
@@ -402,6 +451,7 @@ $("#bStop").onclick = async () => {
   await new Promise(r => setTimeout(r, 2500)); // 最後の確定文を待つ
   running = false; clearInterval(timer); await closeMic(); try { ws && (ws.onclose = null, ws.close()); } catch (e) {} ws = null;
   await checkNow(true);
+  await shareFlush(true); try { unsub && unsub(); } catch (e) {}
   showDone(); backup();
 };
 
