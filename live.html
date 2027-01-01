@@ -19,6 +19,7 @@
   .card .row select{width:auto;flex:1 1 280px}
   .card .row input[type=password]{width:auto;flex:1 1 220px}
   input[type=checkbox]{width:auto}
+  [hidden]{display:none!important}
   .btn.sm{min-height:36px;padding:0 12px;font-size:14px}
   .grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.15fr);gap:14px}
   @media (max-width:860px){.grid{grid-template-columns:1fr}}
@@ -67,7 +68,11 @@
         <span id="gemEmpty"><input id="gemIn" type="password" autocomplete="off" placeholder="AI Studioでコピーしたキーを貼る" style="width:240px"> <button type="button" class="sm pri" id="gemSave">保存</button></span>
       </div>
       <p class="hint">キーはこのパソコンの中にだけ保存される。使うと、収録中の音声がGoogleに送られ、使った分だけ料金がかかる。</p>
-      <div class="row"><span id="sAi" class="st ng">照らし合わせのキー(Anthropic)</span><span class="meta">オベロスの「設定」で入れたものを使う</span></div>
+      <div class="row"><span id="sAi" class="st ng">照らし合わせのキー(Anthropic)</span>
+        <span id="aiSaved" hidden><span class="meta" id="aiTail"></span> <button type="button" class="sm ghost" id="aiDel">消す</button></span>
+        <span id="aiEmpty"><input id="aiIn" type="password" autocomplete="off" placeholder="sk-ant-… を貼る" style="width:240px"> <button type="button" class="sm pri" id="aiSave">保存</button></span>
+      </div>
+      <p class="hint">オベロスの「設定」で入れるキーと同じもの。どちらで入れても共通で使う。</p>
     </div>
 
     <div class="card">

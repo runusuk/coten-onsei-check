@@ -69,15 +69,19 @@ function keysUI() {
   const g = ls.get(GEM_KEY);
   $("#gemSaved").hidden = !g; $("#gemEmpty").hidden = !!g; $("#gemTail").textContent = g ? "保存済み(…" + g.slice(-4) + ")" : "";
   $("#sGem").className = "st " + (g ? "ok" : "ng");
-  $("#sAi").className = "st " + (ls.get(AI_KEY) ? "ok" : "ng");
+  const a = ls.get(AI_KEY);
+  $("#aiSaved").hidden = !a; $("#aiEmpty").hidden = !!a; $("#aiTail").textContent = a ? "保存済み(…" + a.slice(-4) + ")" : "";
+  $("#sAi").className = "st " + (a ? "ok" : "ng");
   readyUI();
 }
 function readyUI() {
-  const why = !me ? "Googleにログインして" : !ls.get(GEM_KEY) ? "文字起こしのキーを入れて" : !ls.get(AI_KEY) ? "オベロスの設定でAnthropicのキーを入れて" : !pack ? "収録する回を選んで" : "";
+  const why = !me ? "Googleにログインして" : !ls.get(GEM_KEY) ? "文字起こしのキーを入れて" : !ls.get(AI_KEY) ? "照らし合わせのキー(Anthropic)を入れて" : !pack ? "収録する回を選んで" : "";
   $("#bStart").disabled = !!why; $("#startWhy").textContent = why;
 }
 // 新しい種類のキー(auth key)は AIza で始まらないので、形は問わない
 $("#gemSave").onclick = () => { const v = $("#gemIn").value.trim(); if (v.length < 20 || /\s/.test(v)) { toast("キーが短いか、途中に空白が入っている。コピーし直して"); return; } ls.set(GEM_KEY, v); $("#gemIn").value = ""; keysUI(); toast("キーを保存した(このパソコンの中だけ)"); };
+$("#aiSave").onclick = () => { const v = $("#aiIn").value.trim(); if (!/^sk-ant-/.test(v) || /\s/.test(v)) { toast("Anthropicのキーは sk-ant- で始まる。コピーし直して"); return; } ls.set(AI_KEY, v); $("#aiIn").value = ""; keysUI(); toast("キーを保存した(このパソコンの中だけ)"); };
+$("#aiDel").onclick = () => { if (confirm("Anthropicのキーを、このパソコンから消す？(オベロスの字幕の直しでも使っているキー)")) { ls.set(AI_KEY, ""); keysUI(); } };
 $("#gemDel").onclick = () => { if (confirm("文字起こしのキーを、このパソコンから消す？")) { ls.set(GEM_KEY, ""); keysUI(); } };
 $("#bAuth").onclick = async () => { try { await connect(); } catch (e) { toast("ログインできなかった: " + (e.message || e)); } };
 $("#bReload").onclick = () => loadPacks();
